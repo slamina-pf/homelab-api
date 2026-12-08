@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: homelab
+          POSTGRES_PASSWORD: homelab
+          POSTGRES_DB: homelab
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U homelab"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://homelab:homelab@localhost:5432/homelab
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run alembic upgrade head
+      - run: uv run pytest -v
+      - name: Postman collection against the running API
+        run: |
+          npm install -g postman-cli
+          uv run uvicorn homelab_api.main:app --port 8000 &
+          for i in $(seq 1 30); do curl -fs localhost:8000/api/v1/health && break; sleep 1; done
+          postman collection run postman/collections/homelab-api \
+            -e postman/environments/local.environment.yaml --report-events=false
