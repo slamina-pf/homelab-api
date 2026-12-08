@@ -1,0 +1,27 @@
+name: Links
+
+# Checks that every link in the docs still works (docs/api-conventions.md §16).
+# A failed scheduled run notifies the repository owner by email.
+on:
+  schedule:
+    - cron: "0 6 * * 1"   # Mondays 06:00 UTC
+  pull_request:
+    paths: ["**/*.md"]
+  workflow_dispatch:
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lycheeverse/lychee-action@v2
+        with:
+          # Archived copies are the fallback, and archive.org rate-limits automated
+          # checks, so only the primary links are checked.
+          args: >-
+            --no-progress --max-retries 3 --timeout 30
+            --exclude web.archive.org
+            --exclude-path postman/skills
+            --exclude-path .venv
+            '**/*.md'
+          fail: true
