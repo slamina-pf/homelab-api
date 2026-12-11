@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/sessions'
+method: GET
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{sessionToken}}'
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with a page', () => {
+        pm.response.to.have.status(200);
+        const body = pm.response.json();
+        pm.expect(body.items).to.be.an('array');
+        pm.expect(body).to.have.property('next_cursor');
+      });
+      pm.test('flags exactly the session making the request as current', () => {
+        const current = pm.response.json().items.filter((s) => s.current);
+        pm.expect(current).to.have.length(1);
+        pm.expect(current[0].id).to.eql(pm.collectionVariables.get('sessionId'));
+      });
+    language: text/javascript
+order: 3000

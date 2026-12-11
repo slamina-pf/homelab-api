@@ -19,8 +19,18 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U homelab"
           --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql+asyncpg://homelab:homelab@localhost:5432/homelab
+      REDIS_URL: redis://localhost:6379/0
+      # Throwaway account that only exists in the CI database.
+      CI_ADMIN_USERNAME: ci-admin
+      CI_ADMIN_PASSWORD: ci-admin-password
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
@@ -32,7 +42,11 @@ jobs:
       - name: Postman collection against the running API
         run: |
           npm install -g postman-cli
+          echo "$CI_ADMIN_PASSWORD" | uv run homelab-api create-admin \
+            --family "CI family" --username "$CI_ADMIN_USERNAME" --display-name "CI admin" \
+            --password-stdin
           uv run uvicorn homelab_api.main:app --port 8000 &
           for i in $(seq 1 30); do curl -fs localhost:8000/api/v1/health && break; sleep 1; done
           postman collection run postman/collections/homelab-api \
-            -e postman/environments/local.environment.yaml --report-events=false
+            -e postman/environments/local.environment.yaml --report-events=false \
+            --env-var "adminUsername=$CI_ADMIN_USERNAME" --env-var "adminPassword=$CI_ADMIN_PASSWORD"

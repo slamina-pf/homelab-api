@@ -1,0 +1,38 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users'
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    {
+      "username": "{{memberUsername}}",
+      "display_name": "Postman member",
+      "password": "{{memberPassword}}",
+      "role": "CHILD"
+    }
+scripts:
+  - type: beforeRequest
+    code: |-
+      // Usernames are unique, so every run creates a new member.
+      pm.collectionVariables.set('memberUsername', 'pm-' + Date.now().toString(36));
+      pm.collectionVariables.set('memberPassword', 'pm-pass-' + pm.variables.replaceIn('{{$randomUUID}}'));
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test('responds 201 with Location', () => {
+        pm.response.to.have.status(201);
+        const body = pm.response.json();
+        pm.expect(pm.response.headers.get('Location')).to.eql('/api/v1/users/' + body.id);
+      });
+      pm.test('member joins the ADMIN family with the given role', () => {
+        const body = pm.response.json();
+        pm.expect(body.username).to.eql(pm.collectionVariables.get('memberUsername'));
+        pm.expect(body.role).to.eql('CHILD');
+        pm.expect(body.family_id).to.be.a('string');
+        pm.collectionVariables.set('memberId', body.id);
+      });
+    language: text/javascript
+order: 2000

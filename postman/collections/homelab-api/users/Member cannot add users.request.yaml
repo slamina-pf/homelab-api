@@ -1,0 +1,49 @@
+$kind: http-request
+description: Signs in as the CHILD added above, then tries to add a user. Only ADMIN has users.write.
+url: '{{baseUrl}}/api/v1/users'
+method: POST
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{memberToken}}'
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    {
+      "username": "should-not-exist",
+      "display_name": "Nope",
+      "password": "not allowed 123",
+      "role": "ADMIN"
+    }
+scripts:
+  - type: beforeRequest
+    code: |-
+      pm.sendRequest({
+        url: pm.environment.get('baseUrl') + '/api/v1/sessions',
+        method: 'POST',
+        header: { 'Content-Type': 'application/json' },
+        body: {
+          mode: 'raw',
+          raw: JSON.stringify({
+            username: pm.collectionVariables.get('memberUsername'),
+            password: pm.collectionVariables.get('memberPassword'),
+          }),
+        },
+      }, (err, res) => {
+        if (err || res.code !== 201) throw new Error('Member sign-in failed');
+        pm.collectionVariables.set('memberToken', res.json().access_token);
+        pm.collectionVariables.set('memberSessionId', res.json().session_id);
+      });
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test('responds 403 FORBIDDEN', () => {
+        pm.response.to.have.status(403);
+        pm.expect(pm.response.json().code).to.eql('FORBIDDEN');
+      });
+    language: text/javascript
+order: 7000

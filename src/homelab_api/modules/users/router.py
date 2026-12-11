@@ -1,0 +1,86 @@
+"""Family members: who am I, add a member, change my password."""
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from homelab_api.core.db import get_session
+from homelab_api.core.errors import problem_responses
+from homelab_api.core.redis import Redis, get_redis
+from homelab_api.modules.auth.deps import CurrentUser, require_permission
+from homelab_api.modules.auth.schemas import AuthContext
+from homelab_api.modules.users import service
+from homelab_api.modules.users.schemas import ChangePasswordIn, UserCreate, UserOut
+
+router = APIRouter(prefix="/users", tags=["users"])
+
+DbSession = Annotated[AsyncSession, Depends(get_session)]
+RedisClient = Annotated[Redis, Depends(get_redis)]
+
+
+@router.get(
+    "/me",
+    summary="Get my profile",
+    status_code=status.HTTP_200_OK,
+    response_model=UserOut,
+    responses=problem_responses(401),
+)
+async def get_me(caller: CurrentUser, session: DbSession) -> UserOut:
+    """Return the signed-in user, including their role and family."""
+    return UserOut.model_validate(await service.get_me(session, caller))
+
+
+@router.post(
+    "/me:change-password",
+    summary="Change my password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(400, 401, 429, 503),
+)
+async def change_password(
+    body: ChangePasswordIn, caller: CurrentUser, session: DbSession, redis: RedisClient
+) -> None:
+    """Change the caller's password.
+
+    Needs the current password (`400 WRONG_PASSWORD` if it doesn't match; after 5
+    wrong attempts in 15 minutes, `429`). Signs out every other device; the session
+    making this request stays signed in.
+    """
+    await service.change_password(session, redis, caller, body)
+
+
+@router.post(
+    "",
+    summary="Add a family member",
+    status_code=status.HTTP_201_CREATED,
+    response_model=UserOut,
+    responses=problem_responses(401, 403, 409),
+)
+async def create_user(
+    body: UserCreate,
+    request: Request,
+    response: Response,
+    caller: Annotated[AuthContext, Depends(require_permission("users.write"))],
+    session: DbSession,
+) -> UserOut:
+    """Create an account for a family member. This is the only way to add users.
+
+    ADMIN only (`users.write`). The new user joins the caller's family; the family
+    can't be chosen. Usernames are unique across all families (`409 USERNAME_TAKEN`).
+    """
+    user = await service.create_user(session, caller, body)
+    response.headers["Location"] = str(request.url_for("get_user", user_id=user.id).path)
+    return UserOut.model_validate(user)
+
+
+@router.get(
+    "/{user_id}",
+    summary="Get a family member",
+    status_code=status.HTTP_200_OK,
+    response_model=UserOut,
+    responses=problem_responses(401, 404),
+)
+async def get_user(caller: CurrentUser, user_id: uuid.UUID, session: DbSession) -> UserOut:
+    """Return a member of the caller's family. Users of other families return `404`."""
+    return UserOut.model_validate(await service.get_in_family(session, caller, user_id))

@@ -1,0 +1,3 @@
+$kind: collection
+description: Sign in, list and end sessions. Runs last, because "Sign out" revokes the collection's token.
+order: 4000

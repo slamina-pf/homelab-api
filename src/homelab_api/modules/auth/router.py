@@ -1,0 +1,108 @@
+"""Sign-in sessions: log in, log out, list and revoke devices."""
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from homelab_api.core.db import get_session
+from homelab_api.core.errors import problem_responses
+from homelab_api.core.pagination import Page, PageQuery
+from homelab_api.core.redis import Redis, get_redis
+from homelab_api.modules.auth import service
+from homelab_api.modules.auth.deps import CurrentUser
+from homelab_api.modules.auth.schemas import LoginIn, SessionOut, TokenOut
+
+router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+DbSession = Annotated[AsyncSession, Depends(get_session)]
+RedisClient = Annotated[Redis, Depends(get_redis)]
+
+
+@router.post(
+    "",
+    summary="Sign in",
+    status_code=status.HTTP_201_CREATED,
+    response_model=TokenOut,
+    responses=problem_responses(401, 429, 503),
+)
+async def login(
+    body: LoginIn, request: Request, response: Response, session: DbSession, redis: RedisClient
+) -> TokenOut:
+    """Exchange a username and password for a session token.
+
+    Public: no token needed. There is no sign-up; accounts are created by an ADMIN.
+    A wrong password, an unknown username and a deactivated account all return the
+    same `401 INVALID_CREDENTIALS`. After 5 failures for one username, or 20 from one
+    IP, within 15 minutes, returns `429` with `Retry-After`. Returns `503` if the rate
+    limiter's store (Redis) is down, rather than allowing unlimited guesses.
+    """
+    token = await service.login(
+        session,
+        redis,
+        username=body.username,
+        password=body.password,
+        client_ip=request.client.host if request.client else "unknown",
+        user_agent=request.headers.get("user-agent"),
+    )
+    response.headers["Location"] = str(
+        request.url_for("get_session", session_id=token.session_id).path
+    )
+    return token
+
+
+@router.get(
+    "",
+    summary="List my sessions",
+    status_code=status.HTTP_200_OK,
+    response_model=Page[SessionOut],
+    responses=problem_responses(400, 401),
+)
+async def list_sessions(
+    caller: CurrentUser, page: PageQuery, session: DbSession
+) -> Page[SessionOut]:
+    """List the devices the caller is signed in on, oldest first.
+
+    Only the caller's own active sessions; the one making this request has `current: true`.
+    """
+    return await service.list_sessions(session, caller, page)
+
+
+@router.delete(
+    "/current",
+    summary="Sign out",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(401),
+)
+async def logout(caller: CurrentUser, session: DbSession, redis: RedisClient) -> None:
+    """End the session making this request. Its token stops working immediately."""
+    await service.logout(session, redis, caller)
+
+
+@router.get(
+    "/{session_id}",
+    summary="Get one of my sessions",
+    status_code=status.HTTP_200_OK,
+    response_model=SessionOut,
+    responses=problem_responses(401, 404),
+)
+async def get_session(caller: CurrentUser, session_id: uuid.UUID, session: DbSession) -> SessionOut:
+    """Return one of the caller's active sessions. Other users' sessions return `404`."""
+    return await service.get_session(session, caller, session_id)
+
+
+@router.delete(
+    "/{session_id}",
+    summary="Sign out a device",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(401, 404),
+)
+async def revoke_session(
+    caller: CurrentUser, session_id: uuid.UUID, session: DbSession, redis: RedisClient
+) -> None:
+    """End one of the caller's sessions, e.g. a lost phone. Its token stops working immediately.
+
+    Other users' sessions, and sessions already ended, return `404`.
+    """
+    await service.revoke_session(session, redis, caller, session_id)

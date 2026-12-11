@@ -1,0 +1,34 @@
+$kind: http-request
+description: Opens a second session for the ADMIN, used by the requests below and then signed out.
+url: '{{baseUrl}}/api/v1/sessions'
+method: POST
+auth:
+  type: noauth
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    {
+      "username": "{{adminUsername}}",
+      "password": "{{adminPassword}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 201 with Location', () => {
+        pm.response.to.have.status(201);
+        const body = pm.response.json();
+        pm.expect(pm.response.headers.get('Location')).to.eql('/api/v1/sessions/' + body.session_id);
+      });
+      pm.test('returns a bearer token', () => {
+        const body = pm.response.json();
+        pm.expect(body.token_type).to.eql('Bearer');
+        pm.expect(body.access_token).to.be.a('string').and.have.length.above(40);
+        pm.expect(new Date(body.expires_at).getTime()).to.be.above(Date.now());
+        pm.collectionVariables.set('sessionToken', body.access_token);
+        pm.collectionVariables.set('sessionId', body.session_id);
+      });
+    language: text/javascript
+order: 1000

@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from homelab_api.core.config import get_settings
 from homelab_api.core.db import Base
 
-# Import every module's models here so autogenerate can see them, e.g.:
-# from homelab_api.modules.users import models as _users  # noqa: F401
+# Import every module's models here so autogenerate can see them.
+from homelab_api.modules.auth import models as _auth  # noqa: F401
+from homelab_api.modules.users import models as _users  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", get_settings().database_url)
