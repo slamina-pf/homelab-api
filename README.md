@@ -6,7 +6,7 @@ documents, recipes, health and a local AI assistant.
 
 **Conventions:** [docs/api-conventions.md](docs/api-conventions.md)
 
-**Stack:** FastAPI · SQLAlchemy 2 (async) · Alembic · PostgreSQL 17 · uv · Docker Compose
+**Stack:** FastAPI · SQLAlchemy 2 (async) · Alembic · PostgreSQL 17 · Redis 7 · uv · Docker Compose
 
 ## Layout
 
@@ -26,16 +26,41 @@ docs/api-conventions.md  the API standard every change follows (rules with sourc
 ## Run it
 
 ```sh
-cp .env.example .env              # then change POSTGRES_PASSWORD and DATABASE_URL
+cp .env.example .env              # then change the passwords in POSTGRES_*, DATABASE_URL, REDIS_*
 docker compose up -d --build      # API on http://localhost:8000, docs at /docs
 ```
+
+## Accounts
+
+There is no sign-up. Create the family and its first ADMIN on the server; the command
+asks for the password:
+
+```sh
+docker compose exec api homelab-api create-admin --family "Familia Pérez" --username mama --display-name "Mamá"
+```
+
+After that, the ADMIN adds family members in the app (`POST /api/v1/users`). To reset a
+forgotten password (this also signs the user out everywhere):
+
+```sh
+docker compose exec api homelab-api set-password --username sofia
+```
+
+Sign in with `POST /api/v1/sessions` and send the returned token as
+`Authorization: Bearer <token>`. Sessions are stored in PostgreSQL and cached in Redis;
+they expire after 30 days without use and 90 days after sign-in.
+
+Sign-in is rate-limited per user and device IP. If the API sits behind a reverse proxy,
+set `FORWARDED_ALLOW_IPS` to the proxy's address so the limits see real client IPs;
+Compose trusts the Docker network gateway (`172.29.53.1`) by default.
 
 ## Develop on your PC
 
 ```sh
 uv sync                           # creates .venv with all dependencies
-docker compose up -d db           # only PostgreSQL
+docker compose up -d db redis     # only PostgreSQL and Redis
 uv run alembic upgrade head
+uv run homelab-api create-admin --family "Dev" --username admin --display-name Admin
 uv run uvicorn homelab_api.main:app --reload
 ```
 
@@ -43,9 +68,10 @@ uv run uvicorn homelab_api.main:app --reload
 
 ```sh
 uv run ruff check . && uv run ruff format --check .
-uv run pytest                     # needs the db container running
+uv run pytest                     # needs the db and redis containers running
 postman collection run postman/collections/homelab-api \
-  -e postman/environments/local.environment.yaml
+  -e postman/environments/local.environment.yaml \
+  --env-var adminUsername=admin --env-var adminPassword=<password>
 ```
 
 ## Migrations

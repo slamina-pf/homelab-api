@@ -1,0 +1,18 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/me'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200', () => pm.response.to.have.status(200));
+      pm.test('returns the signed-in ADMIN without secrets', () => {
+        const body = pm.response.json();
+        pm.expect(body).to.include.keys('id', 'username', 'display_name', 'role', 'family_id', 'is_active', 'created_at');
+        pm.expect(body.username).to.eql(pm.environment.get('adminUsername'));
+        pm.expect(body.role).to.eql('ADMIN');
+        pm.expect(body).to.not.have.property('password_hash');
+      });
+    language: text/javascript
+order: 1000

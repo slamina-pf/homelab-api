@@ -1,0 +1,3 @@
+$kind: collection
+description: Family members. There is no sign-up; only an ADMIN can add members (`users.write`).
+order: 3000

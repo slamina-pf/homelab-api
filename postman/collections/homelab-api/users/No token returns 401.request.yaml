@@ -1,0 +1,17 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/me'
+method: GET
+auth:
+  type: noauth
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 401 INVALID_TOKEN with WWW-Authenticate', () => {
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.json().code).to.eql('INVALID_TOKEN');
+        pm.expect(pm.response.headers.get('WWW-Authenticate')).to.eql('Bearer');
+      });
+    language: text/javascript
+order: 9000

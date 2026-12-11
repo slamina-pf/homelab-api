@@ -109,12 +109,12 @@ Example:
 
 | ID | Level | Rule | Source |
 |---|---|---|---|
-| SEC-01 | MUST | Every route requires authentication except `/api/v1/health` and the OpenAPI docs. Use the shared `current_user` dependency; never parse tokens inside a route. | [Z] 104, [OWASP] API2 |
+| SEC-01 | MUST | Every route requires authentication except `/api/v1/health`, sign-in (`POST /api/v1/sessions`) and the OpenAPI docs. Use the shared `CurrentUser` dependency (`modules/auth/deps.py`); never parse tokens inside a route. | [Z] 104, [OWASP] API2 |
 | SEC-02 | MUST | **Object-level authorization on every query.** Every family-owned table has `family_id` (and `owner_id` where private); every service query filters by the caller's family and visibility. A resource the caller can't see returns **404**, not 403, so IDs can't be probed. | [OWASP] API1 (BOLA) |
-| SEC-03 | MUST | Role checks (ADMIN, ADULT, CHILD, GUEST) use the shared `require_role(...)` / permission dependency, defined once. Never compare role strings inside an endpoint. | [Z] 105, [OWASP] API5 |
-| SEC-04 | MUST | Permissions are named `<module>.<action>` (`finances.read`, `finances.write`, `chores.approve`) and mapped to roles in one table. | [Z] 225 (adapted) |
+| SEC-03 | MUST | Role checks (ADMIN, ADULT, CHILD, GUEST) use the shared `require_permission(...)` dependency, defined once in `modules/auth/deps.py`. Never compare role strings inside an endpoint. | [Z] 105, [OWASP] API5 |
+| SEC-04 | MUST | Permissions are named `<module>.<action>` (`finances.read`, `finances.write`, `chores.approve`) and mapped to roles in one table (`modules/auth/permissions.py`). | [Z] 225 (adapted) |
 | SEC-05 | MUST | Secrets come from environment variables, never committed. `.env` is git-ignored; `.env.example` documents every variable. | [12F] III |
-| SEC-06 | SHOULD | Rate-limit login and other expensive endpoints; respond 429 with `Retry-After`. | [OWASP] API4, [Z] 153 |
+| SEC-06 | SHOULD | Rate-limit login and other expensive endpoints; respond 429 with `Retry-After`. Use `core/ratelimit.py` (stored in Redis, so limits hold across replicas). | [OWASP] API4, [Z] 153 |
 | SEC-07 | MUST | Calls to Immich, Ollama, CalDAV etc. go through one client class per service with timeouts set; responses from them are validated like user input. | [OWASP] API10 |
 
 ## 7. Database and migrations
@@ -175,7 +175,7 @@ Example:
 |---|---|---|---|
 | OBS-01 | MUST | Every response carries `X-Request-ID` (taken from the incoming request, otherwise generated); it appears in every log line and every problem response. | [Z] 233 (adapted, see DEV-04) |
 | OBS-02 | MUST | Log one line per request: method, path, status, duration, request ID, user ID. Never log tokens, passwords or health data. | [OWASP] API8 |
-| OBS-03 | MUST | `/api/v1/health` checks every hard dependency and returns 503 if one is down. | — |
+| OBS-03 | MUST | `/api/v1/health` checks every hard dependency (PostgreSQL, Redis) and returns 503 if one is down. | — |
 
 ## 13. Git and commits
 
