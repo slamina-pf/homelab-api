@@ -1,0 +1,2 @@
+$kind: collection
+description: Requests and tests for the homelab family-system API. Set baseUrl with the 'homelab-api local' environment.

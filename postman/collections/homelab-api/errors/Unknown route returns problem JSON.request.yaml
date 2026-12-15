@@ -1,0 +1,26 @@
+$kind: http-request
+description: Any unknown path must return an RFC 9457 problem+json body with a stable code and the request ID.
+url: "{{baseUrl}}/api/v1/does-not-exist"
+method: GET
+headers:
+  Accept: application/json
+  X-Request-ID: postman-errors-check
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 404', () => pm.response.to.have.status(404));
+      pm.test('uses application/problem+json', () => {
+        pm.expect(pm.response.headers.get('Content-Type')).to.eql('application/problem+json');
+      });
+      pm.test('has the problem details fields', () => {
+        const body = pm.response.json();
+        pm.expect(body).to.include.keys('type', 'title', 'status', 'instance', 'code', 'request_id');
+        pm.expect(body.status).to.eql(404);
+        pm.expect(body.code).to.eql('NOT_FOUND');
+      });
+      pm.test('echoes the request ID', () => {
+        pm.expect(pm.response.headers.get('X-Request-ID')).to.eql('postman-errors-check');
+        pm.expect(pm.response.json().request_id).to.eql('postman-errors-check');
+      });
+    language: text/javascript
+order: 1000

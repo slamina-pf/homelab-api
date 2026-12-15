@@ -1,0 +1,3 @@
+$kind: collection
+description: Error contract shared by every endpoint (ERR-01 to ERR-04 in docs/api-conventions.md).
+order: 2000
