@@ -2,4 +2,9 @@ name: local
 values:
   - key: baseUrl
     value: http://localhost:8000
-    enabled: true
+  - key: adminUsername
+    value: ''
+    description: An ADMIN created with `homelab-api create-admin`. Pass with --env-var adminUsername=...
+  - key: adminPassword
+    secret: true
+    description: That ADMIN's password. Never committed; pass with --env-var adminPassword=...

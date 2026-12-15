@@ -16,14 +16,38 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    # AOF: sessions and rate limits survive a Redis restart (Postgres stays the source of
+    # truth either way). requirepass: Redis refuses clients without the password.
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "127.0.0.1:6379:6379"   # only reachable from this machine
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
+
   api:
     build: .
     restart: unless-stopped
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379/0
+      # Requests from the host (and from a reverse proxy on the host) arrive from the
+      # Docker network gateway; trust its X-Forwarded-For so rate limits see real IPs.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.29.53.1}
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
@@ -33,5 +57,15 @@ services:
       timeout: 5s
       retries: 3
 
+networks:
+  default:
+    ipam:
+      config:
+        # Fixed so FORWARDED_ALLOW_IPS can name the gateway. Change both if it collides
+        # with a network you already use.
+        - subnet: 172.29.53.0/24
+          gateway: 172.29.53.1
+
 volumes:
   pgdata:
+  redisdata:

@@ -2,6 +2,8 @@ $kind: http-request
 description: Any unknown path must return an RFC 9457 problem+json body with a stable code and the request ID.
 url: "{{baseUrl}}/api/v1/does-not-exist"
 method: GET
+auth:
+  type: noauth
 headers:
   Accept: application/json
   X-Request-ID: postman-errors-check

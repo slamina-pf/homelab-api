@@ -1,6 +1,8 @@
 $kind: http-request
 url: "{{baseUrl}}/api/v1/health"
 method: GET
+auth:
+  type: noauth
 headers:
   Accept: application/json
 scripts:
@@ -11,6 +13,7 @@ scripts:
         const body = pm.response.json();
         pm.expect(body.status).to.eql('ok');
         pm.expect(body.db).to.eql('ok');
+        pm.expect(body.redis).to.eql('ok');
         pm.expect(body.version).to.be.a('string');
       });
       pm.test('responds in under 500 ms', () => pm.expect(pm.response.responseTime).to.be.below(500));

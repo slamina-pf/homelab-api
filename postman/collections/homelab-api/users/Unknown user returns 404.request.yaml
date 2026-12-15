@@ -1,0 +1,15 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/00000000-0000-7000-8000-000000000000'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 404 problem+json', () => {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.headers.get('Content-Type')).to.eql('application/problem+json');
+        pm.expect(pm.response.json().code).to.eql('NOT_FOUND');
+      });
+    language: text/javascript
+order: 4000

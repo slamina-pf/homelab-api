@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users'
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    {
+      "username": "No Spaces!",
+      "display_name": "x",
+      "password": "short",
+      "role": "OWNER",
+      "family_id": "00000000-0000-7000-8000-000000000000"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 422 with every invalid field', () => {
+        pm.response.to.have.status(422);
+        const fields = pm.response.json().errors.map((e) => e.field);
+        pm.expect(fields).to.include.members(['username', 'password', 'role', 'family_id']);
+      });
+    language: text/javascript
+order: 6000

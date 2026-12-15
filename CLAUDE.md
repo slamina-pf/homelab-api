@@ -1,7 +1,7 @@
 # homelab-api
 
 Single API for the family system on the homelab (design: "Sistema familiar: módulos y
-funciones" doc). FastAPI · SQLAlchemy 2 async · Alembic · PostgreSQL 17 · uv · Docker Compose.
+funciones" doc). FastAPI · SQLAlchemy 2 async · Alembic · PostgreSQL 17 · Redis 7 · uv · Docker Compose.
 Python 3.13.
 
 ## Conventions
@@ -17,11 +17,12 @@ instead of silently ignoring it.
 ```sh
 uv sync                                    # install deps
 uv run ruff format . && uv run ruff check . # style + docstrings
-uv run pytest                              # needs: docker compose up -d db
+uv run pytest                              # needs: docker compose up -d db redis
 uv run alembic revision --autogenerate -m "<message>"   # then READ the file
 uv run alembic upgrade head
 postman collection run postman/collections/homelab-api \
-  -e postman/environments/local.environment.yaml --report-events=false
+  -e postman/environments/local.environment.yaml --report-events=false \
+  --env-var adminUsername=<admin> --env-var adminPassword=<password>
 postman collection lint postman/collections/homelab-api
 ```
 
@@ -31,13 +32,24 @@ script piped into `newgrp docker` (`sg` is not installed).
 ## Shared building blocks (reuse, don't reimplement)
 
 - Errors: `core/errors.py`: raise `NotFoundError`, `ConflictError`, `ForbiddenError`,
-  `BadRequestError`, `UnauthorizedError`, `TooManyRequestsError` from services;
+  `BadRequestError`, `UnauthorizedError`, `TooManyRequestsError`, `ServiceUnavailableError`
+  from services;
   `problem_responses(404, 409)` in the route decorator documents them (422 is automatic).
 - Pagination: `core/pagination.py`: `PageQuery` dependency, `paginate()`, `Page[T]`.
 - Models: `core/models.py`: `IdMixin` (UUIDv7), `TimestampMixin`.
 - Request ID and access log: `core/middleware.py`; every `homelab_api.*` log line carries
   the request ID (`core/logging.py`). Use `logging.getLogger(__name__)`.
 - Module template: `modules/health/` (schemas.py, service.py, thin router.py).
+- Auth: `modules/auth/deps.py`: take `caller: CurrentUser` in every protected route and pass
+  it to services; `require_permission("<module>.<action>")` for role checks, with the
+  role → permission table in `modules/auth/permissions.py`. Services filter by
+  `caller.family_id` (SEC-02).
+- Redis: `core/redis.py` (`get_redis` dependency, `key(...)` for namespaced keys). Redis is a
+  cache and coordinator, never the only copy of data; Postgres is the source of truth.
+- Rate limits: `core/ratelimit.py` `FailureLimit` (Redis-backed, shared across replicas).
+- Accounts: no sign-up. `uv run homelab-api create-admin` / `set-password` (`cli.py`);
+  after that, ADMINs add members with `POST /api/v1/users`.
+- Tests: `tests/conftest.py` has `make_user`, `login`, `bearer`, `BrokenRedis`.
 
 ## Workflow
 

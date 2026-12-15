@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +17,21 @@ class Settings(BaseSettings):
     # Required, no default: a missing value must fail at startup, not fall back to a
     # guessable dev password (SEC-05).
     database_url: str
+    redis_url: str
+    # Every Redis key starts with this, so several apps (or test runs) can share one Redis.
+    redis_key_prefix: str = "homelab:"
+
+    # Sessions: sliding expiry, extended on use but never past the maximum age.
+    session_ttl_days: int = Field(default=30, ge=1)
+    session_max_age_days: int = Field(default=90, ge=1)
+    # How long a session lookup stays cached in Redis. Revocation removes the entry at
+    # once; this only matters if Redis is unreachable during a revocation, when a cached
+    # entry can stay usable for at most this long (see modules/auth/cache.py).
+    session_cache_seconds: int = Field(default=300, ge=1)
+
+    # Proxies (IPs or CIDRs, comma-separated) whose X-Forwarded-For is trusted, so rate
+    # limits see real client IPs. "*" trusts everyone, which lets clients forge their IP.
+    forwarded_allow_ips: str = "127.0.0.1"
 
 
 @lru_cache

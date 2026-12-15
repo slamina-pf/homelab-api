@@ -139,6 +139,13 @@ class TooManyRequestsError(ApiError):
         super().__init__(detail, headers={"Retry-After": str(retry_after_seconds)})
 
 
+class ServiceUnavailableError(ApiError):
+    """A dependency the request needs is down (503)."""
+
+    status = HTTPStatus.SERVICE_UNAVAILABLE
+    code = "SERVICE_UNAVAILABLE"
+
+
 def _slug(status: int) -> str:
     return HTTPStatus(status).phrase.lower().replace(" ", "-")
 

@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/me'
+method: GET
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{sessionToken}}'
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('the signed-out token stops working immediately', () => {
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.json().code).to.eql('INVALID_TOKEN');
+      });
+    language: text/javascript
+order: 8000

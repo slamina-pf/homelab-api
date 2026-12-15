@@ -5,8 +5,10 @@ from contextlib import asynccontextmanager
 from importlib.metadata import version
 
 from fastapi import FastAPI
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from homelab_api.api.router import api_router
+from homelab_api.core import redis
 from homelab_api.core.config import get_settings
 from homelab_api.core.db import engine
 from homelab_api.core.errors import install_problem_openapi, register_error_handlers
@@ -16,9 +18,10 @@ from homelab_api.core.middleware import register_middleware
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Release database connections on shutdown."""
+    """Release database and Redis connections on shutdown."""
     yield
     await engine.dispose()
+    await redis.close()
 
 
 def create_app() -> FastAPI:
@@ -39,6 +42,13 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
     install_problem_openapi(app)
     register_middleware(app)
+    # Outermost, so the request-ID middleware, logs and rate limits all see the real
+    # client IP. Done here rather than with uvicorn's --proxy-headers flag so it is
+    # configured through Settings (CODE-06) and covered by tests.
+    app.add_middleware(
+        ProxyHeadersMiddleware,
+        trusted_hosts=[h.strip() for h in settings.forwarded_allow_ips.split(",") if h.strip()],
+    )
     app.include_router(api_router)
     return app
 

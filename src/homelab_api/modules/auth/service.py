@@ -1,0 +1,382 @@
+"""Sign-in, token checks and session revocation (CODE-02, CODE-03).
+
+Postgres is the source of truth for sessions; Redis caches them (``auth/cache.py``)
+and holds the sign-in rate limits. See the module docstrings there for failure modes.
+"""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from homelab_api.core.config import get_settings
+from homelab_api.core.errors import (
+    NotFoundError,
+    ServiceUnavailableError,
+    TooManyRequestsError,
+    UnauthorizedError,
+)
+from homelab_api.core.pagination import Page, PageParams, paginate
+from homelab_api.core.ratelimit import FailureLimit
+from homelab_api.core.redis import Redis, RedisError
+from homelab_api.modules.auth import cache, security
+from homelab_api.modules.auth.models import UserSession
+from homelab_api.modules.auth.schemas import AuthContext, SessionOut, TokenOut
+from homelab_api.modules.users import service as users_service
+
+# Sign-in rate limits (SEC-06). Every attempt is reserved before the password is checked,
+# so parallel requests can't slip past a limit.
+#
+# Trade-off between guessing and lock-out: a strict limit keyed on the username alone
+# would let anyone who knows a username lock that person out. So the strict limit is per
+# (username, IP); a stranger's failures don't block the owner on their own device. A much
+# looser per-username limit still caps guesses spread over many IPs, and the per-IP limit
+# stops one client trying a few passwords against every account.
+_WINDOW = 15 * 60
+LOGIN_USER_IP_LIMIT = FailureLimit("login-user-ip", limit=5, window_seconds=_WINDOW)
+LOGIN_USER_LIMIT = FailureLimit("login-user", limit=30, window_seconds=_WINDOW)
+LOGIN_IP_LIMIT = FailureLimit("login-ip", limit=20, window_seconds=_WINDOW)
+
+# Revoked and expired sessions are kept this long (visible to nobody) before cleanup.
+_CLEANUP_AFTER = timedelta(days=30)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _next_expiry(created_at: datetime, now: datetime) -> datetime:
+    settings = get_settings()
+    return min(
+        now + timedelta(days=settings.session_ttl_days),
+        created_at + timedelta(days=settings.session_max_age_days),
+    )
+
+
+def _invalid_token() -> UnauthorizedError:
+    return UnauthorizedError("The access token is invalid or revoked.", code="INVALID_TOKEN")
+
+
+async def login(
+    session: AsyncSession,
+    redis: Redis,
+    *,
+    username: str,
+    password: str,
+    client_ip: str,
+    user_agent: str | None,
+) -> TokenOut:
+    """Check credentials and open a new session.
+
+    Args:
+        session: Database session.
+        redis: Redis client, for rate limits and the session cache.
+        username: Normalised username.
+        password: Plain-text password.
+        client_ip: Caller's IP address, for the per-IP rate limit.
+        user_agent: Caller's ``User-Agent``, stored to tell devices apart.
+
+    Returns:
+        The new session's token. The token is not stored and can't be shown again.
+
+    Raises:
+        TooManyRequestsError: Too many failed sign-ins for this username from this IP,
+            for this username overall, or from this IP.
+        UnauthorizedError: ``INVALID_CREDENTIALS``; the same error for an unknown
+            username, a wrong password or a deactivated user, so none can be told apart.
+        ServiceUnavailableError: Redis is down, so the rate limit can't be enforced.
+    """
+    limits = [
+        (LOGIN_IP_LIMIT, client_ip),
+        (LOGIN_USER_IP_LIMIT, f"{username}|{client_ip}"),
+        (LOGIN_USER_LIMIT, username),
+    ]
+    acquired: list[tuple[FailureLimit, str]] = []
+    try:
+        for limit, subject in limits:
+            await limit.acquire(redis, subject)
+            acquired.append((limit, subject))
+    except TooManyRequestsError:
+        # Refused before any password check: don't charge the limits that let it through.
+        for limit, subject in acquired:
+            await limit.release(redis, subject)
+        raise
+
+    user = await users_service.get_by_username(session, username)
+    password_ok = await security.verify_password(user.password_hash if user else None, password)
+    if user is None or not password_ok or not user.is_active:
+        raise UnauthorizedError("Wrong username or password.", code="INVALID_CREDENTIALS")
+    await LOGIN_IP_LIMIT.release(redis, client_ip)
+    await LOGIN_USER_IP_LIMIT.reset(redis, f"{username}|{client_ip}")
+    await LOGIN_USER_LIMIT.release(redis, username)
+
+    now = _now()
+    await session.execute(
+        delete(UserSession).where(
+            UserSession.user_id == user.id,
+            or_(
+                UserSession.revoked_at < now - _CLEANUP_AFTER,
+                UserSession.expires_at < now - _CLEANUP_AFTER,
+            ),
+        )
+    )
+    token = security.new_token()
+    token_hash = security.hash_token(token)
+    user_session = UserSession(
+        user_id=user.id,
+        token_hash=token_hash,
+        expires_at=_next_expiry(now, now),
+        last_used_at=now,
+        user_agent=(user_agent or None) and user_agent[:255],
+    )
+    session.add(user_session)
+    await session.commit()
+
+    await cache.put(
+        redis,
+        token_hash,
+        AuthContext(
+            session_id=user_session.id,
+            user_id=user.id,
+            family_id=user.family_id,
+            role=user.role,
+            session_created_at=user_session.created_at,
+            expires_at=user_session.expires_at,
+        ),
+    )
+    return TokenOut(
+        access_token=token, expires_at=user_session.expires_at, session_id=user_session.id
+    )
+
+
+async def _load_from_db(
+    session: AsyncSession, token_hash: str, now: datetime
+) -> tuple[AuthContext, datetime]:
+    user_session = await session.scalar(
+        select(UserSession).where(UserSession.token_hash == token_hash)
+    )
+    if user_session is None or user_session.revoked_at is not None:
+        raise _invalid_token()
+    if user_session.expires_at <= now:
+        raise UnauthorizedError("The session has expired. Sign in again.", code="SESSION_EXPIRED")
+    user = await users_service.get_by_id(session, user_session.user_id)
+    if user is None or not user.is_active:
+        raise _invalid_token()
+    ctx = AuthContext(
+        session_id=user_session.id,
+        user_id=user.id,
+        family_id=user.family_id,
+        role=user.role,
+        session_created_at=user_session.created_at,
+        expires_at=user_session.expires_at,
+    )
+    return ctx, user_session.last_used_at
+
+
+async def _slide_expiry(
+    session: AsyncSession, redis: Redis, token_hash: str, ctx: AuthContext, now: datetime
+) -> AuthContext:
+    new_expiry = _next_expiry(ctx.session_created_at, now)
+    # The WHERE on revoked_at keeps a concurrent logout from being undone.
+    result = await session.execute(
+        update(UserSession)
+        .where(UserSession.id == ctx.session_id, UserSession.revoked_at.is_(None))
+        .values(last_used_at=now, expires_at=new_expiry)
+    )
+    await session.commit()
+    if result.rowcount == 0:  # type: ignore[attr-defined]
+        # Revoked in Postgres but still cached (e.g. revoked while Redis was down):
+        # drop the entry so other requests stop accepting it too.
+        await cache.revoke(redis, [token_hash])
+        raise _invalid_token()
+    ctx = ctx.model_copy(update={"expires_at": new_expiry})
+    await cache.put(redis, token_hash, ctx)
+    return ctx
+
+
+async def authenticate_token(session: AsyncSession, redis: Redis, token: str) -> AuthContext:
+    """Resolve a bearer token to the calling user. Used by the ``current_user`` dependency.
+
+    Reads Redis first and Postgres on a miss (or if Redis is down). Extends the
+    session's expiry at most once per minute per session, across all replicas.
+
+    Args:
+        session: Database session.
+        redis: Redis client.
+        token: The bearer token from the ``Authorization`` header.
+
+    Returns:
+        The caller's context.
+
+    Raises:
+        UnauthorizedError: ``INVALID_TOKEN`` for unknown or revoked tokens and
+            deactivated users; ``SESSION_EXPIRED`` when the session timed out.
+    """
+    token_hash = security.hash_token(token)
+    now = _now()
+
+    ctx = await cache.get(redis, token_hash)
+    if ctx is not None and ctx.expires_at > now:
+        if await cache.claim_touch(redis, ctx.session_id):
+            ctx = await _slide_expiry(session, redis, token_hash, ctx, now)
+        return ctx
+
+    ctx, last_used_at = await _load_from_db(session, token_hash, now)
+    if now - last_used_at >= timedelta(seconds=cache.TOUCH_INTERVAL_SECONDS):
+        await cache.claim_touch(redis, ctx.session_id)
+        return await _slide_expiry(session, redis, token_hash, ctx, now)
+    await cache.put(redis, token_hash, ctx)
+    return ctx
+
+
+def _active(user_id: uuid.UUID, now: datetime) -> list:
+    return [
+        UserSession.user_id == user_id,
+        UserSession.revoked_at.is_(None),
+        UserSession.expires_at > now,
+    ]
+
+
+async def list_sessions(
+    session: AsyncSession, caller: AuthContext, params: PageParams
+) -> Page[SessionOut]:
+    """List the caller's active sessions, oldest first.
+
+    Args:
+        session: Database session.
+        caller: The authenticated caller.
+        params: Pagination parameters.
+
+    Returns:
+        One page of sessions; the caller's own is flagged ``current``.
+    """
+    stmt = select(UserSession).where(*_active(caller.user_id, _now()))
+    page = await paginate(session, stmt, UserSession.id, params)
+    items = [
+        SessionOut.model_validate(s).model_copy(update={"current": s.id == caller.session_id})
+        for s in page.items
+    ]
+    return Page[SessionOut](items=items, next_cursor=page.next_cursor)
+
+
+async def get_session(
+    session: AsyncSession, caller: AuthContext, session_id: uuid.UUID
+) -> SessionOut:
+    """Return one of the caller's active sessions.
+
+    Args:
+        session: Database session.
+        caller: The authenticated caller.
+        session_id: The session to fetch.
+
+    Returns:
+        The session.
+
+    Raises:
+        NotFoundError: Not an active session of the caller (SEC-02: other users'
+            sessions look exactly like missing ones).
+    """
+    user_session = await session.scalar(
+        select(UserSession).where(UserSession.id == session_id, *_active(caller.user_id, _now()))
+    )
+    if user_session is None:
+        raise NotFoundError("Session not found.")
+    out = SessionOut.model_validate(user_session)
+    return out.model_copy(update={"current": user_session.id == caller.session_id})
+
+
+async def _revoke(session: AsyncSession, redis: Redis, *conditions: object) -> int:
+    result = await session.execute(
+        update(UserSession)
+        .where(UserSession.revoked_at.is_(None), *conditions)  # type: ignore[arg-type]
+        .values(revoked_at=_now())
+        .returning(UserSession.token_hash)
+    )
+    hashes = list(result.scalars().all())
+    await session.commit()
+    await cache.revoke(redis, hashes)
+    return len(hashes)
+
+
+async def revoke_session(
+    session: AsyncSession, redis: Redis, caller: AuthContext, session_id: uuid.UUID
+) -> None:
+    """Sign the caller out of one of their sessions (any device, including this one).
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the cached session.
+        caller: The authenticated caller.
+        session_id: The session to end.
+
+    Raises:
+        NotFoundError: Not an active session of the caller (SEC-02).
+    """
+    revoked = await _revoke(
+        session,
+        redis,
+        UserSession.id == session_id,
+        UserSession.user_id == caller.user_id,
+        UserSession.expires_at > _now(),
+    )
+    if not revoked:
+        raise NotFoundError("Session not found.")
+
+
+async def logout(session: AsyncSession, redis: Redis, caller: AuthContext) -> None:
+    """End the session making the request.
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the cached session.
+        caller: The authenticated caller.
+    """
+    await _revoke(session, redis, UserSession.id == caller.session_id)
+
+
+async def revoke_other_sessions(session: AsyncSession, redis: Redis, caller: AuthContext) -> None:
+    """End every session of the caller except the current one (after a password change).
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the cached sessions.
+        caller: The authenticated caller.
+    """
+    await _revoke(
+        session,
+        redis,
+        UserSession.user_id == caller.user_id,
+        UserSession.id != caller.session_id,
+    )
+
+
+async def revoke_all_for_user(session: AsyncSession, redis: Redis, user_id: uuid.UUID) -> None:
+    """End every session of a user (password reset, deactivation, role change).
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the cached sessions.
+        user_id: The user to sign out everywhere.
+    """
+    await _revoke(session, redis, UserSession.user_id == user_id)
+
+
+async def clear_login_limits(redis: Redis, username: str) -> None:
+    """Forget a username's failed sign-ins, e.g. after an admin resets the password.
+
+    Args:
+        redis: The Redis client.
+        username: Normalised username.
+
+    Raises:
+        ServiceUnavailableError: Redis is unreachable.
+    """
+    await LOGIN_USER_LIMIT.reset(redis, username)
+    pattern = LOGIN_USER_IP_LIMIT.key(f"{username}|*")
+    try:
+        keys = [k async for k in redis.scan_iter(match=pattern)]
+        if keys:
+            await redis.delete(*keys)
+    except (RedisError, OSError) as exc:
+        raise ServiceUnavailableError("Redis is unreachable.") from exc

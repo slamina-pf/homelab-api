@@ -1,6 +1,6 @@
 [project]
 name = "homelab-api"
-version = "0.1.0"
+version = "0.2.0"
 description = "Single API for the family system running on the homelab."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -12,7 +12,12 @@ dependencies = [
     "alembic>=1.14",
     "pydantic-settings>=2.6",
     "uuid-utils>=1.3.0",
+    "argon2-cffi>=25.1.0",
+    "redis>=5",
 ]
+
+[project.scripts]
+homelab-api = "homelab_api.cli:main"
 
 [dependency-groups]
 dev = [

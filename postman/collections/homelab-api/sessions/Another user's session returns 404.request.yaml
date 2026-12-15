@@ -1,0 +1,18 @@
+$kind: http-request
+description: The ADMIN tries to end the member's session. Other users' sessions look like missing ones (SEC-02).
+url: '{{baseUrl}}/api/v1/sessions/{{memberSessionId}}'
+method: DELETE
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{sessionToken}}'
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 404 NOT_FOUND', () => {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.json().code).to.eql('NOT_FOUND');
+      });
+    language: text/javascript
+order: 4500

@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/sessions/{{sessionId}}'
+method: GET
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{sessionToken}}'
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200', () => pm.response.to.have.status(200));
+      pm.test('returns the session', () => {
+        const body = pm.response.json();
+        pm.expect(body.id).to.eql(pm.collectionVariables.get('sessionId'));
+        pm.expect(body.current).to.eql(true);
+        pm.expect(body).to.include.keys('created_at', 'last_used_at', 'expires_at', 'user_agent');
+      });
+    language: text/javascript
+order: 4000

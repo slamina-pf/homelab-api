@@ -1,7 +1,9 @@
 from httpx import AsyncClient
 
 from homelab_api.core.db import get_session
+from homelab_api.core.redis import get_redis
 from homelab_api.main import app
+from tests.conftest import BrokenRedis
 
 
 async def test_health_ok(client: AsyncClient) -> None:
@@ -12,6 +14,7 @@ async def test_health_ok(client: AsyncClient) -> None:
     body = response.json()
     assert body["status"] == "ok"
     assert body["db"] == "ok"
+    assert body["redis"] == "ok"
 
 
 async def test_health_reports_db_down(client: AsyncClient) -> None:
@@ -27,4 +30,14 @@ async def test_health_reports_db_down(client: AsyncClient) -> None:
 
     assert response.status_code == 503
     assert response.json()["db"] == "error"
+    assert response.json()["status"] == "degraded"
+
+
+async def test_health_reports_redis_down(client: AsyncClient) -> None:
+    app.dependency_overrides[get_redis] = BrokenRedis
+    response = await client.get("/api/v1/health")
+
+    assert response.status_code == 503
+    assert response.json()["redis"] == "error"
+    assert response.json()["db"] == "ok"
     assert response.json()["status"] == "degraded"
