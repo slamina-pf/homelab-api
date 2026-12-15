@@ -31,7 +31,10 @@ jobs:
       - run: uv run pytest -v
       - name: Postman collection against the running API
         run: |
-          uv run uvicorn homelab_api.main:app --port 8000 &
+          # Start from the venv, not `uv run`: a lingering uv process holds the cache lock
+          # and makes setup-uv's post-job cache prune hang. Stop the server on exit.
+          .venv/bin/uvicorn homelab_api.main:app --port 8000 &
+          trap "kill $!" EXIT
           for i in $(seq 1 30); do curl -fs localhost:8000/api/v1/health && break; sleep 1; done
           npx --yes --package postman-cli postman collection run postman/collections/homelab-api \
             -e postman/environments/local.environment.yaml --report-events=false
