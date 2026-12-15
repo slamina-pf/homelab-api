@@ -3,8 +3,9 @@ description: |-
   Requests and tests for the homelab family-system API. Set baseUrl with the 'homelab-api local' environment.
 
   Authenticated requests use the bearer token in the `accessToken` collection variable. If it is empty,
-  the collection script signs in first with `adminUsername` / `adminPassword` (an ADMIN created with
-  `homelab-api create-admin`). Pass the credentials at run time with `--env-var`; they are never committed.
+  the `users` and `sessions` folders sign in first with `adminUsername` / `adminPassword` (an ADMIN created
+  with `homelab-api create-admin`). Pass the credentials at run time with `--env-var`; they are never
+  committed. The `health` and `errors` folders are public and run without them.
 auth:
   type: bearer
   credentials:
@@ -13,26 +14,3 @@ auth:
 variables:
   - key: accessToken
     value: ''
-scripts:
-  - type: http:beforeRequest
-    language: text/javascript
-    code: |-
-      // Public requests (auth: noauth) need no token.
-      if (pm.request.auth && pm.request.auth.type === 'noauth') return;
-      if (pm.collectionVariables.get('accessToken')) return;
-      const username = pm.environment.get('adminUsername');
-      const password = pm.environment.get('adminPassword');
-      if (!username || !password) {
-        throw new Error('Set adminUsername and adminPassword (--env-var) to run authenticated requests.');
-      }
-      pm.sendRequest({
-        url: pm.environment.get('baseUrl') + '/api/v1/sessions',
-        method: 'POST',
-        header: { 'Content-Type': 'application/json' },
-        body: { mode: 'raw', raw: JSON.stringify({ username, password }) },
-      }, (err, res) => {
-        if (err || res.code !== 201) {
-          throw new Error('Sign-in failed: ' + (err || res.code + ' ' + res.text()));
-        }
-        pm.collectionVariables.set('accessToken', res.json().access_token);
-      });
