@@ -150,6 +150,7 @@ Example:
 | DOC-04 | SHOULD | Comments explain *why*, not *what*. No comments that repeat the code. | [PEP 8] (comments) |
 | DOC-05 | MUST | The OpenAPI spec (`/openapi.json`) is the contract. Postman requests and docs are built from it, not written separately. | [Z] 100, 101 (API first) |
 | DOC-06 | MUST | Tags group routes by module (`tags=["shopping-lists"]`) so Postman folders and `/docs` sections line up. | [OAS] |
+| DOC-07 | MUST | `/docs` shows every error a route can return, each as its own example with the real `status`, `code` and `detail`, never a shared or made-up example (a 401 must not show a 404 body). Pass `problem_responses(...)` the errors exactly as the code raises them; reuse the shared ones instead of retyping them: `*AUTH_ERRORS` and `forbidden_error()` (`modules/auth/deps.py`), `*PAGINATION_ERRORS` (`core/pagination.py`), `*LIMIT.documented_errors()` (`core/ratelimit.py`). Errors sharing a status become separate named examples (e.g. 401 `INVALID_TOKEN` and `SESSION_EXPIRED`). The test client in `tests/conftest.py` fails any test that receives an error the docs don't show. | [OAS] (Response Object examples), [RFC 9457], ERR-02 |
 
 ## 10. Testing
 

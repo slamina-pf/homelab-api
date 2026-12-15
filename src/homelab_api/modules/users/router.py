@@ -7,9 +7,19 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from homelab_api.core.db import get_session
-from homelab_api.core.errors import problem_responses
+from homelab_api.core.errors import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    problem_responses,
+)
 from homelab_api.core.redis import Redis, get_redis
-from homelab_api.modules.auth.deps import CurrentUser, require_permission
+from homelab_api.modules.auth.deps import (
+    AUTH_ERRORS,
+    CurrentUser,
+    forbidden_error,
+    require_permission,
+)
 from homelab_api.modules.auth.schemas import AuthContext
 from homelab_api.modules.users import service
 from homelab_api.modules.users.schemas import ChangePasswordIn, UserCreate, UserOut
@@ -25,7 +35,7 @@ RedisClient = Annotated[Redis, Depends(get_redis)]
     summary="Get my profile",
     status_code=status.HTTP_200_OK,
     response_model=UserOut,
-    responses=problem_responses(401),
+    responses=problem_responses(*AUTH_ERRORS, NotFoundError("User not found.")),
 )
 async def get_me(caller: CurrentUser, session: DbSession) -> UserOut:
     """Return the signed-in user, including their role and family."""
@@ -36,7 +46,12 @@ async def get_me(caller: CurrentUser, session: DbSession) -> UserOut:
     "/me:change-password",
     summary="Change my password",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=problem_responses(400, 401, 429, 503),
+    responses=problem_responses(
+        BadRequestError("The current password is wrong.", code="WRONG_PASSWORD"),
+        *AUTH_ERRORS,
+        NotFoundError("User not found."),
+        *service.PASSWORD_CHANGE_LIMIT.documented_errors(),
+    ),
 )
 async def change_password(
     body: ChangePasswordIn, caller: CurrentUser, session: DbSession, redis: RedisClient
@@ -55,7 +70,11 @@ async def change_password(
     summary="Add a family member",
     status_code=status.HTTP_201_CREATED,
     response_model=UserOut,
-    responses=problem_responses(401, 403, 409),
+    responses=problem_responses(
+        *AUTH_ERRORS,
+        forbidden_error(),
+        ConflictError("That username is already taken.", code="USERNAME_TAKEN"),
+    ),
 )
 async def create_user(
     body: UserCreate,
@@ -79,7 +98,7 @@ async def create_user(
     summary="Get a family member",
     status_code=status.HTTP_200_OK,
     response_model=UserOut,
-    responses=problem_responses(401, 404),
+    responses=problem_responses(*AUTH_ERRORS, NotFoundError("User not found.")),
 )
 async def get_user(caller: CurrentUser, user_id: uuid.UUID, session: DbSession) -> UserOut:
     """Return a member of the caller's family. Users of other families return `404`."""

@@ -25,10 +25,11 @@ working limiter, passwords could be guessed without limit, so we fail closed.
 
 from dataclasses import dataclass
 
-from homelab_api.core.errors import ServiceUnavailableError, TooManyRequestsError
+from homelab_api.core.errors import ApiError, ServiceUnavailableError, TooManyRequestsError
 from homelab_api.core.redis import Redis, RedisError, key
 
-_UNAVAILABLE = "Sign-in is temporarily unavailable. Try again shortly."
+TOO_MANY_DETAIL = "Too many failed attempts. Try again later."
+UNAVAILABLE_DETAIL = "This action is temporarily unavailable. Try again shortly."
 
 # Decrement only a live, positive counter, atomically. A plain DECR on a missing key
 # would create one at -1 with no expiry, granting extra attempts forever.
@@ -52,6 +53,17 @@ class FailureLimit:
     scope: str
     limit: int
     window_seconds: int
+
+    def documented_errors(self) -> tuple[ApiError, ...]:
+        """Return the errors this limit raises, for ``problem_responses`` (DOC-07).
+
+        Returns:
+            The 429 for a used-up limit and the 503 for an unreachable Redis.
+        """
+        return (
+            TooManyRequestsError(self.window_seconds, detail=TOO_MANY_DETAIL),
+            ServiceUnavailableError(UNAVAILABLE_DETAIL),
+        )
 
     def key(self, subject: str) -> str:
         """Return the Redis key holding ``subject``'s counter.
@@ -83,12 +95,10 @@ class FailureLimit:
                     await pipe.incr(k).expire(k, self.window_seconds, nx=True).ttl(k).execute()
                 )
         except (RedisError, OSError) as exc:
-            raise ServiceUnavailableError(_UNAVAILABLE) from exc
+            raise ServiceUnavailableError(UNAVAILABLE_DETAIL) from exc
         if count > self.limit:
             retry_after = ttl if ttl and ttl > 0 else self.window_seconds
-            raise TooManyRequestsError(
-                retry_after, detail="Too many failed attempts. Try again later."
-            )
+            raise TooManyRequestsError(retry_after, detail=TOO_MANY_DETAIL)
 
     async def release(self, redis: Redis, subject: str) -> None:
         """Give back one reserved attempt (it succeeded, so it isn't a failure).
@@ -103,7 +113,7 @@ class FailureLimit:
         try:
             await redis.eval(_RELEASE_SCRIPT, 1, self.key(subject))
         except (RedisError, OSError) as exc:
-            raise ServiceUnavailableError(_UNAVAILABLE) from exc
+            raise ServiceUnavailableError(UNAVAILABLE_DETAIL) from exc
 
     async def reset(self, redis: Redis, subject: str) -> None:
         """Forget all of the subject's counted attempts.
@@ -118,4 +128,4 @@ class FailureLimit:
         try:
             await redis.delete(self.key(subject))
         except (RedisError, OSError) as exc:
-            raise ServiceUnavailableError(_UNAVAILABLE) from exc
+            raise ServiceUnavailableError(UNAVAILABLE_DETAIL) from exc

@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from homelab_api.core.db import get_session
-from homelab_api.core.errors import ForbiddenError, UnauthorizedError
+from homelab_api.core.errors import ApiError, ForbiddenError
 from homelab_api.core.redis import Redis, get_redis
 from homelab_api.modules.auth import service
 from homelab_api.modules.auth.permissions import has_permission
@@ -46,13 +46,26 @@ async def current_user(
         UnauthorizedError: No token, or ``INVALID_TOKEN`` / ``SESSION_EXPIRED``.
     """
     if credentials is None:
-        raise UnauthorizedError("Missing bearer token.", code="INVALID_TOKEN")
+        raise service.missing_token_error()
     ctx = await service.authenticate_token(session, redis, credentials.credentials)
     request.state.user_id = str(ctx.user_id)  # read by the access log (OBS-02)
     return ctx
 
 
 CurrentUser = Annotated[AuthContext, Depends(current_user)]
+
+# The 401s any route taking ``CurrentUser`` can return; document them with
+# ``problem_responses(*AUTH_ERRORS, ...)`` (DOC-07).
+AUTH_ERRORS: tuple[ApiError, ...] = (
+    service.missing_token_error(),
+    service.invalid_token_error(),
+    service.session_expired_error(),
+)
+
+
+def forbidden_error() -> ForbiddenError:
+    """Return the 403 ``require_permission`` raises; also for ``problem_responses``."""
+    return ForbiddenError("Your role is not allowed to do this.")
 
 
 def require_permission(permission: str) -> Callable[[AuthContext], Awaitable[AuthContext]]:
@@ -67,7 +80,7 @@ def require_permission(permission: str) -> Callable[[AuthContext], Awaitable[Aut
 
     async def check(caller: CurrentUser) -> AuthContext:
         if not has_permission(caller.role, permission):
-            raise ForbiddenError("Your role is not allowed to do this.")
+            raise forbidden_error()
         return caller
 
     return check

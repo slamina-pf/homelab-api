@@ -7,11 +7,11 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from homelab_api.core.db import get_session
-from homelab_api.core.errors import problem_responses
-from homelab_api.core.pagination import Page, PageQuery
+from homelab_api.core.errors import NotFoundError, UnauthorizedError, problem_responses
+from homelab_api.core.pagination import PAGINATION_ERRORS, Page, PageQuery
 from homelab_api.core.redis import Redis, get_redis
 from homelab_api.modules.auth import service
-from homelab_api.modules.auth.deps import CurrentUser
+from homelab_api.modules.auth.deps import AUTH_ERRORS, CurrentUser
 from homelab_api.modules.auth.schemas import LoginIn, SessionOut, TokenOut
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -25,7 +25,10 @@ RedisClient = Annotated[Redis, Depends(get_redis)]
     summary="Sign in",
     status_code=status.HTTP_201_CREATED,
     response_model=TokenOut,
-    responses=problem_responses(401, 429, 503),
+    responses=problem_responses(
+        UnauthorizedError("Wrong username or password.", code="INVALID_CREDENTIALS"),
+        *service.LOGIN_USER_IP_LIMIT.documented_errors(),
+    ),
 )
 async def login(
     body: LoginIn, request: Request, response: Response, session: DbSession, redis: RedisClient
@@ -57,7 +60,7 @@ async def login(
     summary="List my sessions",
     status_code=status.HTTP_200_OK,
     response_model=Page[SessionOut],
-    responses=problem_responses(400, 401),
+    responses=problem_responses(*PAGINATION_ERRORS, *AUTH_ERRORS),
 )
 async def list_sessions(
     caller: CurrentUser, page: PageQuery, session: DbSession
@@ -73,7 +76,7 @@ async def list_sessions(
     "/current",
     summary="Sign out",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=problem_responses(401),
+    responses=problem_responses(*AUTH_ERRORS),
 )
 async def logout(caller: CurrentUser, session: DbSession, redis: RedisClient) -> None:
     """End the session making this request. Its token stops working immediately."""
@@ -85,7 +88,7 @@ async def logout(caller: CurrentUser, session: DbSession, redis: RedisClient) ->
     summary="Get one of my sessions",
     status_code=status.HTTP_200_OK,
     response_model=SessionOut,
-    responses=problem_responses(401, 404),
+    responses=problem_responses(*AUTH_ERRORS, NotFoundError("Session not found.")),
 )
 async def get_session(caller: CurrentUser, session_id: uuid.UUID, session: DbSession) -> SessionOut:
     """Return one of the caller's active sessions. Other users' sessions return `404`."""
@@ -96,7 +99,7 @@ async def get_session(caller: CurrentUser, session_id: uuid.UUID, session: DbSes
     "/{session_id}",
     summary="Sign out a device",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=problem_responses(401, 404),
+    responses=problem_responses(*AUTH_ERRORS, NotFoundError("Session not found.")),
 )
 async def revoke_session(
     caller: CurrentUser, session_id: uuid.UUID, session: DbSession, redis: RedisClient

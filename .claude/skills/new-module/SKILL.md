@@ -22,7 +22,7 @@ Before writing code, write out for the user and get confirmation:
 | `models.py` | ORM models: `class X(IdMixin, TimestampMixin, Base)`, plural snake_case `__tablename__`, `family_id` (+ `owner_id` if private), indexed FKs (DB-01, DB-04, DB-05) |
 | `schemas.py` | `XCreate` / `XUpdate` (all optional) / `XOut` with `extra="forbid"` on inputs, `Field(description, examples)` (BODY-03, BODY-04, DOC-03); `XOut` uses `from_attributes=True` |
 | `service.py` | async functions taking `session` + `current_user`; every query filtered by family/visibility; raise `NotFoundError` etc. (CODE-02, CODE-03, SEC-02, ERR-05) |
-| `router.py` | `APIRouter(prefix="/<kebab-name>", tags=["<kebab-name>"])`; thin handlers; `summary=`, docstring, `status_code=`, `responses=problem_responses(...)`; lists use `PageQuery` + `paginate` (CODE-02, DOC-02, HTTP-05, PAGE-01) |
+| `router.py` | `APIRouter(prefix="/<kebab-name>", tags=["<kebab-name>"])`; thin handlers; `summary=`, docstring, `status_code=`, `responses=problem_responses(...)` naming the errors each route really raises; lists use `PageQuery` + `paginate` (CODE-02, DOC-02, HTTP-05, DOC-07, PAGE-01) |
 
 Reuse `core/errors.py`, `core/pagination.py`, `core/models.py`. Do not write new error or pagination code.
 

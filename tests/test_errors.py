@@ -1,5 +1,6 @@
 import logging
 from collections.abc import AsyncIterator
+from http import HTTPStatus
 
 import pytest
 from fastapi import FastAPI
@@ -8,11 +9,13 @@ from pydantic import BaseModel, Field
 
 from homelab_api.core.errors import (
     ConflictError,
+    NotFoundError,
     TooManyRequestsError,
     UnauthorizedError,
     problem_responses,
 )
 from homelab_api.core.logging import RequestIdFilter, request_id_var
+from homelab_api.main import app as real_app
 from homelab_api.main import create_app
 
 
@@ -29,7 +32,13 @@ def app() -> FastAPI:
     async def create_item(item: ItemIn) -> ItemIn:
         return item
 
-    @app.post("/test/conflict", responses=problem_responses(404, 409))
+    @app.post(
+        "/test/conflict",
+        responses=problem_responses(
+            NotFoundError("Shopping list not found."),
+            ConflictError("The shopping list is already closed.", code="LIST_ALREADY_CLOSED"),
+        ),
+    )
     async def conflict() -> None:
         raise ConflictError("The shopping list is already closed.", code="LIST_ALREADY_CLOSED")
 
@@ -140,20 +149,128 @@ def test_log_records_carry_request_id() -> None:
     assert record.request_id == "req-42"
 
 
+def _examples(response: dict) -> list[dict]:
+    media = response["content"]["application/problem+json"]
+    return [item["value"] for item in media["examples"].values()]
+
+
 def test_openapi_documents_errors_as_problem_json(app: FastAPI) -> None:
     spec = app.openapi()
     problem = {"$ref": "#/components/schemas/Problem"}
 
-    # FastAPI's automatic 422 is rewritten to the Problem schema.
-    validation = spec["paths"]["/test/items"]["post"]["responses"]["422"]["content"]
-    assert validation == {"application/problem+json": {"schema": problem}}
+    # FastAPI's automatic 422 is rewritten to the Problem schema, with an example that
+    # reports every missing required field at once (ERR-03).
+    validation = spec["paths"]["/test/items"]["post"]["responses"]["422"]
+    assert list(validation["content"]) == ["application/problem+json"]
+    assert validation["content"]["application/problem+json"]["schema"] == problem
+    [example] = _examples(validation)
+    assert example["status"] == 422
+    assert example["code"] == "VALIDATION_FAILED"
+    assert [e["field"] for e in example["errors"]] == ["name", "quantity"]
     assert "HTTPValidationError" not in spec["components"]["schemas"]
 
-    # Errors declared with problem_responses() get the Problem schema too.
+    # Errors declared with problem_responses() show the code and detail the route raises.
     declared = spec["paths"]["/test/conflict"]["post"]["responses"]
-    for status in ("404", "409"):
-        assert declared[status]["content"] == {"application/problem+json": {"schema": problem}}
+    expected = {
+        "404": ("NOT_FOUND", "Shopping list not found."),
+        "409": ("LIST_ALREADY_CLOSED", "The shopping list is already closed."),
+    }
+    for status, (code, detail) in expected.items():
+        assert declared[status]["content"]["application/problem+json"]["schema"] == problem
+        [example] = _examples(declared[status])
+        assert (example["status"], example["code"], example["detail"]) == (
+            int(status),
+            code,
+            detail,
+        )
+        assert example["instance"] == "/test/conflict"
 
     # The health 503 keeps its own body (DEV-05).
     health_503 = spec["paths"]["/api/v1/health"]["get"]["responses"]["503"]["content"]
     assert "application/json" in health_503
+
+
+def test_errors_sharing_a_status_get_one_example_each() -> None:
+    responses = problem_responses(
+        UnauthorizedError("Missing bearer token.", code="INVALID_TOKEN"),
+        UnauthorizedError("The access token is invalid or revoked.", code="INVALID_TOKEN"),
+        UnauthorizedError("The session has expired. Sign in again.", code="SESSION_EXPIRED"),
+        TooManyRequestsError(900, "Too many failed attempts. Try again later."),
+    )
+    examples = responses[401]["content"]["application/problem+json"]["examples"]
+    assert list(examples) == ["INVALID_TOKEN", "INVALID_TOKEN_2", "SESSION_EXPIRED"]
+    assert examples["SESSION_EXPIRED"]["summary"] == "The session has expired. Sign in again."
+    assert set(responses[401]["headers"]) == {"WWW-Authenticate"}
+    assert set(responses[429]["headers"]) == {"Retry-After"}
+
+
+def test_validation_example_for_a_path_parameter_matches_the_real_error() -> None:
+    spec = real_app.openapi()
+    response = spec["paths"]["/api/v1/sessions/{session_id}"]["get"]["responses"]["422"]
+    [example] = _examples(response)
+    assert example["instance"] == "/api/v1/sessions/abc"
+    assert example["errors"] == [
+        {
+            "field": "path.session_id",
+            "message": "Input should be a valid UUID, invalid length: found 3",
+        }
+    ]
+
+
+def test_every_documented_error_example_matches_its_status() -> None:
+    """DOC-07: /docs never shows one status's example under another status.
+
+    That each example's code and detail are real is checked by the test client in
+    conftest.py, which fails any test that receives an error the docs don't show.
+    """
+    spec = real_app.openapi()
+    checked = 0
+    for path, path_item in spec["paths"].items():
+        for operation in path_item.values():
+            for status, response in operation["responses"].items():
+                if "application/problem+json" not in response.get("content", {}):
+                    continue
+                phrase = HTTPStatus(int(status)).phrase
+                for example in _examples(response):
+                    assert example["status"] == int(status), (path, status)
+                    assert example["title"] == phrase, (path, status)
+                    assert example["type"].endswith(phrase.lower().replace(" ", "-"))
+                    assert "{" not in example["instance"], (path, status)
+                    checked += 1
+    assert checked > 20
+
+
+def test_no_422_is_invented_when_no_input_can_fail() -> None:
+    app = create_app()
+
+    @app.get("/test/search")
+    async def search(q: str | None = None, page: int | None = None) -> dict[str, str]:
+        return {}
+
+    @app.get("/test/filter")
+    async def filter_(q: str | None = None) -> dict[str, str]:
+        return {}
+
+    search_422 = app.openapi()["paths"]["/test/search"]["get"]["responses"]["422"]
+    [example] = _examples(search_422)
+    # The optional string can't fail; the integer can, so it is the one shown.
+    assert example["errors"] == [
+        {
+            "field": "query.page",
+            "message": "Input should be a valid integer, unable to parse string as an integer",
+        }
+    ]
+    assert "422" not in app.openapi()["paths"]["/test/filter"]["get"]["responses"]
+
+
+def test_error_responses_without_real_examples_are_refused() -> None:
+    app = create_app()
+
+    handwritten_404 = {"description": "Not Found", "content": {"application/problem+json": {}}}
+
+    @app.get("/test/handwritten", responses={404: handwritten_404})
+    async def handwritten() -> None:
+        return None
+
+    with pytest.raises(RuntimeError, match="problem_responses"):
+        app.openapi()
