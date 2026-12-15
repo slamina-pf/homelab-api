@@ -16,7 +16,7 @@ from sqlalchemy import Select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from homelab_api.core.errors import BadRequestError
+from homelab_api.core.errors import ApiError, BadRequestError
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -65,6 +65,16 @@ def page_params(
 PageQuery = Annotated[PageParams, Depends(page_params)]
 
 
+def invalid_cursor_error() -> BadRequestError:
+    """Return the 400 for a cursor this API didn't produce."""
+    return BadRequestError("Invalid pagination cursor.", code="INVALID_CURSOR")
+
+
+# The errors ``PageQuery`` adds to a list route; document them with
+# ``problem_responses(*PAGINATION_ERRORS, ...)`` (DOC-07).
+PAGINATION_ERRORS: tuple[ApiError, ...] = (invalid_cursor_error(),)
+
+
 def encode_cursor(last_id: uuid.UUID) -> str:
     """Turn the last item's ID into an opaque cursor.
 
@@ -93,7 +103,7 @@ def decode_cursor(cursor: str) -> uuid.UUID:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
         return uuid.UUID(bytes=raw)
     except (binascii.Error, ValueError) as exc:
-        raise BadRequestError("Invalid pagination cursor.", code="INVALID_CURSOR") from exc
+        raise invalid_cursor_error() from exc
 
 
 async def paginate(

@@ -7,6 +7,7 @@ See ERR-01 to ERR-05 in docs/api-conventions.md.
 """
 
 import logging
+import re
 from http import HTTPStatus
 from typing import Any
 
@@ -40,8 +41,10 @@ class Problem(BaseModel):
     type: str = Field(examples=[PROBLEM_BASE_URI + "not-found"])
     title: str = Field(examples=["Not Found"])
     status: int = Field(examples=[404])
-    detail: str | None = Field(default=None, examples=["Shopping list not found."])
-    instance: str | None = Field(default=None, examples=["/api/v1/shopping-lists/0193..."])
+    detail: str | None = Field(default=None, examples=["Session not found."])
+    instance: str | None = Field(
+        default=None, examples=["/api/v1/sessions/0193b5c4-7e2a-7c3d-9f10-2b4c6d8e0a1f"]
+    )
     code: str = Field(description="Stable machine-readable error code.", examples=["NOT_FOUND"])
     request_id: str | None = Field(default=None, description="Value of the X-Request-ID header.")
     errors: list[FieldError] | None = Field(
@@ -246,24 +249,154 @@ def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(Exception, _unexpected_error)
 
 
-def problem_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
-    """Document a route's error responses in OpenAPI (HTTP-05).
+# A request ID as the middleware generates it, for documentation examples.
+_EXAMPLE_REQUEST_ID = "4f1c2a9e8b7d4e6f9a0b1c2d3e4f5a6b"
+# Stands in for path parameters, so ``instance`` looks like a real request path.
+_EXAMPLE_ID = "0193b5c4-7e2a-7c3d-9f10-2b4c6d8e0a1f"
+# The value the 422 example sends for an invalid path parameter.
+_INVALID_PATH_VALUE = "abc"
 
-    Use as ``@router.get(..., responses=problem_responses(404, 422))``.
+_HEADER_DOCS: dict[str, dict[str, Any]] = {
+    "Retry-After": {
+        "description": "Seconds to wait before trying again.",
+        "schema": {"type": "integer"},
+    },
+    "WWW-Authenticate": {
+        "description": "Always `Bearer`: send a session token.",
+        "schema": {"type": "string"},
+    },
+}
+
+
+def _problem_example(
+    status: int, code: str, detail: str | None, errors: list[FieldError] | None = None
+) -> dict[str, Any]:
+    """Build an example body exactly as ``problem_response`` would send it.
+
+    ``instance`` is left empty here and filled with the route's path by
+    ``install_problem_openapi``, which knows the path.
+    """
+    return Problem(
+        type=PROBLEM_BASE_URI + _slug(status),
+        title=HTTPStatus(status).phrase,
+        status=status,
+        detail=detail,
+        instance="",
+        code=code,
+        request_id=_EXAMPLE_REQUEST_ID,
+        errors=errors,
+    ).model_dump(exclude_none=True)
+
+
+def _named_examples(bodies: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Key OpenAPI ``examples`` by error code, numbering codes that repeat."""
+    named: dict[str, dict[str, Any]] = {}
+    for body in bodies:
+        name, n = body["code"], 2
+        while name in named:
+            name, n = f"{body['code']}_{n}", n + 1
+        named[name] = {"summary": body.get("detail") or body["code"], "value": body}
+    return named
+
+
+def problem_responses(*errors: ApiError) -> dict[int | str, dict[str, Any]]:
+    """Document a route's error responses in OpenAPI (HTTP-05, DOC-07).
+
+    Pass every error the route can return, built exactly as the code raises it, so
+    ``/docs`` shows each one's real status, ``code`` and ``detail``. Several errors with
+    the same status become separate named examples of that status::
+
+        responses=problem_responses(
+            *AUTH_ERRORS,  # the 401s every protected route can return
+            NotFoundError("Session not found."),
+        )
 
     Args:
-        *statuses: The error status codes the route can return.
+        *errors: The ``ApiError`` instances the route can return.
 
     Returns:
         A mapping suitable for the route decorator's ``responses`` argument.
     """
-    return {
-        status: {
+    by_status: dict[int, list[ApiError]] = {}
+    for error in errors:
+        by_status.setdefault(int(error.status), []).append(error)
+
+    responses: dict[int | str, dict[str, Any]] = {}
+    for status, group in sorted(by_status.items()):
+        bodies = [_problem_example(status, e.code, e.detail) for e in group]
+        response: dict[str, Any] = {
             "description": HTTPStatus(status).phrase,
-            "content": {PROBLEM_MEDIA_TYPE: {}},
+            "content": {PROBLEM_MEDIA_TYPE: {"examples": _named_examples(bodies)}},
         }
-        for status in statuses
-    }
+        header_names = {name for e in group for name in (e.headers or {})}
+        if header_names:
+            response["headers"] = {
+                name: _HEADER_DOCS.get(name, {"schema": {"type": "string"}})
+                for name in sorted(header_names)
+            }
+        responses[status] = response
+    return responses
+
+
+def _param_failure(param: dict[str, Any]) -> str | None:
+    """The message pydantic gives for a bad value of ``param``, or None if none can fail.
+
+    Looks inside ``anyOf`` so ``uuid.UUID | None`` and ``int | None`` count. An optional
+    plain string can't fail validation, so it gets no example.
+    """
+    schema = param.get("schema", {})
+    variants = [schema, *schema.get("anyOf", [])]
+    if any(v.get("format") == "uuid" for v in variants):
+        return "Input should be a valid UUID, invalid length: found 3"
+    if any(v.get("type") == "integer" for v in variants):
+        return "Input should be a valid integer, unable to parse string as an integer"
+    if param.get("required"):
+        return "Field required"
+    return None
+
+
+def _validation_example(
+    operation: dict[str, Any], schemas: dict[str, Any], path: str
+) -> tuple[dict[str, Any], str] | None:
+    """Build a 422 example for a real input of the operation, and its ``instance``.
+
+    With a JSON body, every required field is reported missing (the API reports all
+    problems at once, ERR-03). Without one, the first parameter that can fail gets an
+    invalid value and the message pydantic really produces for it. Returns None if no
+    input can fail validation, so the route has no 422 to document.
+    """
+    instance = re.sub(r"\{[^}]+\}", _EXAMPLE_ID, path)
+    body_ref = (
+        operation.get("requestBody", {})
+        .get("content", {})
+        .get("application/json", {})
+        .get("schema", {})
+        .get("$ref", "")
+    )
+    required = schemas.get(body_ref.rsplit("/", 1)[-1], {}).get("required", [])
+    field_errors = [FieldError(field=name, message="Field required") for name in required]
+    if not field_errors:
+        for param in operation.get("parameters", []):
+            message = _param_failure(param)
+            if message is None:
+                continue
+            field_errors = [FieldError(field=f"{param['in']}.{param['name']}", message=message)]
+            if param["in"] == "path":
+                instance = re.sub(
+                    r"\{[^}]+\}",
+                    _EXAMPLE_ID,
+                    path.replace("{" + param["name"] + "}", _INVALID_PATH_VALUE),
+                )
+            break
+    if not field_errors and not body_ref:
+        return None
+    body = _problem_example(
+        HTTPStatus.UNPROCESSABLE_CONTENT,
+        "VALIDATION_FAILED",
+        "The request has invalid fields.",
+        field_errors or None,
+    )
+    return body, instance
 
 
 def _is_problem_response(response: dict[str, Any]) -> bool:
@@ -284,7 +417,9 @@ def install_problem_openapi(app: FastAPI) -> None:
     FastAPI documents error models under ``application/json`` and adds its own
     ``HTTPValidationError`` 422 to every operation that takes input. This rewrites
     every 4xx/5xx response, including that automatic 422, to
-    ``application/problem+json`` with the ``Problem`` schema (HTTP-05, DOC-05).
+    ``application/problem+json`` with the ``Problem`` schema, and gives each one an
+    example of its own status, code and detail with the route's path as ``instance``
+    (HTTP-05, DOC-05, DOC-07).
 
     Args:
         app: The FastAPI application.
@@ -305,11 +440,35 @@ def install_problem_openapi(app: FastAPI) -> None:
         schemas["Problem"] = problem_schema
         ref = {"$ref": "#/components/schemas/Problem"}
 
-        for path_item in spec.get("paths", {}).values():
-            for operation in path_item.values():
-                for status, response in operation.get("responses", {}).items():
-                    if status[0] in "45" and _is_problem_response(response):
-                        response["content"] = {PROBLEM_MEDIA_TYPE: {"schema": ref}}
+        for path, path_item in spec.get("paths", {}).items():
+            instance = re.sub(r"\{[^}]+\}", _EXAMPLE_ID, path)
+            for method, operation in path_item.items():
+                responses = operation.get("responses", {})
+                for status, response in list(responses.items()):
+                    is_error = status.isdigit() and status[0] in "45"
+                    if not (is_error and _is_problem_response(response)):
+                        continue
+                    media = response.get("content", {}).get(PROBLEM_MEDIA_TYPE, {})
+                    examples = media.get("examples")
+                    if examples:
+                        for item in examples.values():
+                            item["value"] = {**item["value"], "instance": instance}
+                    elif status == "422":
+                        built = _validation_example(operation, schemas, path)
+                        if built is None:  # nothing can fail validation: no 422 to show
+                            del responses[status]
+                            continue
+                        body, body_instance = built
+                        examples = _named_examples([{**body, "instance": body_instance}])
+                    else:
+                        # DOC-07: no invented examples; problem_responses() supplies real ones.
+                        raise RuntimeError(
+                            f"{method.upper()} {path} documents a {status} without examples; "
+                            "declare it with problem_responses(...)."
+                        )
+                    response["content"] = {
+                        PROBLEM_MEDIA_TYPE: {"schema": ref, "examples": examples}
+                    }
 
         for unused in ("HTTPValidationError", "ValidationError"):
             schemas.pop(unused, None)

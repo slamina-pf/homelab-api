@@ -54,8 +54,19 @@ def _next_expiry(created_at: datetime, now: datetime) -> datetime:
     )
 
 
-def _invalid_token() -> UnauthorizedError:
+def missing_token_error() -> UnauthorizedError:
+    """Return the 401 for a request without a bearer token."""
+    return UnauthorizedError("Missing bearer token.", code="INVALID_TOKEN")
+
+
+def invalid_token_error() -> UnauthorizedError:
+    """Return the 401 for an unknown or revoked token, or a deactivated user."""
     return UnauthorizedError("The access token is invalid or revoked.", code="INVALID_TOKEN")
+
+
+def session_expired_error() -> UnauthorizedError:
+    """Return the 401 for a session that timed out."""
+    return UnauthorizedError("The session has expired. Sign in again.", code="SESSION_EXPIRED")
 
 
 async def login(
@@ -157,12 +168,12 @@ async def _load_from_db(
         select(UserSession).where(UserSession.token_hash == token_hash)
     )
     if user_session is None or user_session.revoked_at is not None:
-        raise _invalid_token()
+        raise invalid_token_error()
     if user_session.expires_at <= now:
-        raise UnauthorizedError("The session has expired. Sign in again.", code="SESSION_EXPIRED")
+        raise session_expired_error()
     user = await users_service.get_by_id(session, user_session.user_id)
     if user is None or not user.is_active:
-        raise _invalid_token()
+        raise invalid_token_error()
     ctx = AuthContext(
         session_id=user_session.id,
         user_id=user.id,
@@ -189,7 +200,7 @@ async def _slide_expiry(
         # Revoked in Postgres but still cached (e.g. revoked while Redis was down):
         # drop the entry so other requests stop accepting it too.
         await cache.revoke(redis, [token_hash])
-        raise _invalid_token()
+        raise invalid_token_error()
     ctx = ctx.model_copy(update={"expires_at": new_expiry})
     await cache.put(redis, token_hash, ctx)
     return ctx

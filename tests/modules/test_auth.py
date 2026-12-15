@@ -3,16 +3,17 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from homelab_api.core.redis import Redis, key
+from homelab_api.main import app
 from homelab_api.modules.auth import security
 from homelab_api.modules.auth import service as auth_service
 from homelab_api.modules.auth.models import UserSession
 from homelab_api.modules.users.models import Role
-from tests.conftest import BrokenRedis, MakeUser, bearer, login
+from tests.conftest import BrokenRedis, MakeUser, bearer, documented_errors, login
 
 SESSIONS = "/api/v1/sessions"
 ME = "/api/v1/users/me"
@@ -130,6 +131,40 @@ async def test_login_fails_closed_when_redis_is_down(
     assert response.json()["code"] == "SERVICE_UNAVAILABLE"
 
 
+async def test_login_errors_look_like_their_docs(client: AsyncClient, make_user: MakeUser) -> None:
+    """DOC-07: each sign-in error is the one /docs shows, field for field.
+
+    The test client already checks status, code and detail; this also compares
+    ``type``, ``title`` and ``instance``.
+    """
+
+    def same(response: Response) -> bool:
+        real = {k: v for k, v in response.json().items() if k not in ("request_id", "errors")}
+        shown = documented_errors(app, "POST", SESSIONS, response.status_code)
+        return any(
+            real == {k: v for k, v in e.items() if k not in ("request_id", "errors")} for e in shown
+        )
+
+    account = await make_user()
+    wrong = {"username": account.username, "password": "wrong password"}
+
+    unauthorized = await client.post(SESSIONS, json=wrong)
+    assert unauthorized.status_code == 401
+    assert same(unauthorized)
+
+    invalid = await client.post(SESSIONS, json={})
+    assert invalid.status_code == 422
+    assert same(invalid)
+    [example] = documented_errors(app, "POST", SESSIONS, 422)
+    assert invalid.json()["errors"] == example["errors"]
+
+    for _ in range(5):
+        await client.post(SESSIONS, json=wrong)
+    limited = await client.post(SESSIONS, json=wrong)
+    assert limited.status_code == 429
+    assert same(limited)
+
+
 # --- token checks --------------------------------------------------------------------
 
 
@@ -196,7 +231,6 @@ async def test_auth_falls_back_to_postgres_when_redis_is_down(
     client: AsyncClient, make_user: MakeUser
 ) -> None:
     from homelab_api.core.redis import get_redis
-    from homelab_api.main import app
 
     token = await login(client, await make_user())
     app.dependency_overrides[get_redis] = BrokenRedis
