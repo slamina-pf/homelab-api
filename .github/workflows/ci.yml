@@ -31,8 +31,7 @@ jobs:
       - run: uv run pytest -v
       - name: Postman collection against the running API
         run: |
-          npm install -g postman-cli
           uv run uvicorn homelab_api.main:app --port 8000 &
           for i in $(seq 1 30); do curl -fs localhost:8000/api/v1/health && break; sleep 1; done
-          postman collection run postman/collections/homelab-api \
+          npx --yes --package postman-cli postman collection run postman/collections/homelab-api \
             -e postman/environments/local.environment.yaml --report-events=false
