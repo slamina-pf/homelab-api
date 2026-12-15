@@ -34,7 +34,13 @@ script piped into `newgrp docker` (`sg` is not installed).
 - Errors: `core/errors.py`: raise `NotFoundError`, `ConflictError`, `ForbiddenError`,
   `BadRequestError`, `UnauthorizedError`, `TooManyRequestsError`, `ServiceUnavailableError`
   from services;
-  `problem_responses(404, 409)` in the route decorator documents them (422 is automatic).
+  `problem_responses(...)` in the route decorator documents them (422 is automatic). Pass
+  every error the route can return, built exactly as it is raised, e.g.
+  `problem_responses(*AUTH_ERRORS, NotFoundError("Session not found."))`, so `/docs` shows
+  each one's real status, code and detail (DOC-07). Shared ones: `AUTH_ERRORS` and
+  `forbidden_error()` in `modules/auth/deps.py`, `PAGINATION_ERRORS`,
+  `FailureLimit.documented_errors()`.
+  The test client fails any test that gets an error the docs don't show.
 - Pagination: `core/pagination.py`: `PageQuery` dependency, `paginate()`, `Page[T]`.
 - Models: `core/models.py`: `IdMixin` (UUIDv7), `TimestampMixin`.
 - Request ID and access log: `core/middleware.py`; every `homelab_api.*` log line carries

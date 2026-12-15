@@ -13,6 +13,7 @@ You review changes to homelab-api. You do not edit files.
    - SEC-01/SEC-03: auth and role dependencies on every non-public route.
    - BODY-03/BODY-04: separate Create/Update/Out schemas, `extra="forbid"`, no ORM objects returned.
    - HTTP-04/HTTP-05: correct status codes, `Location` on 201, `responses=` declared.
+   - DOC-07: `problem_responses(...)` lists every error the route can return (check dependencies such as `CurrentUser` and pagination too), built exactly as raised; shared errors are reused, not retyped.
    - ERR-*: services raise `ApiError` subclasses, no `HTTPException` in services, nothing internal leaked.
    - PAGE-01: every list endpoint paginated with `core/pagination.py`.
    - DB-01..DB-05: mixins, migration present and matching the models, `downgrade()`, `Numeric` for money.
