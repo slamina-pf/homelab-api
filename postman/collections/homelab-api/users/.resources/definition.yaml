@@ -1,3 +1,27 @@
 $kind: collection
 description: Family members. There is no sign-up; only an ADMIN can add members (`users.write`).
 order: 3000
+scripts:
+  - type: http:beforeRequest
+    language: text/javascript
+    code: |-
+      // Signs in once for the requests of this folder. It lives on the folders that need a
+      // token, not on the collection: the CLI doesn't tell scripts a request's auth type
+      // (pm.request.auth is undefined even for `noauth`), so public requests can't be skipped.
+      if (pm.collectionVariables.get('accessToken')) return;
+      const username = pm.environment.get('adminUsername');
+      const password = pm.environment.get('adminPassword');
+      if (!username || !password) {
+        throw new Error('Set adminUsername and adminPassword (--env-var) to run authenticated requests.');
+      }
+      pm.sendRequest({
+        url: pm.environment.get('baseUrl') + '/api/v1/sessions',
+        method: 'POST',
+        header: { 'Content-Type': 'application/json' },
+        body: { mode: 'raw', raw: JSON.stringify({ username, password }) },
+      }, (err, res) => {
+        if (err || res.code !== 201) {
+          throw new Error('Sign-in failed: ' + (err || res.code + ' ' + res.text()));
+        }
+        pm.collectionVariables.set('accessToken', res.json().access_token);
+      });
