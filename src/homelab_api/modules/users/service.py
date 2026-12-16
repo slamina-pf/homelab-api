@@ -11,13 +11,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from homelab_api.core.errors import BadRequestError, ConflictError, NotFoundError
+from homelab_api.core.pagination import Page, PageParams, paginate
 from homelab_api.core.ratelimit import FailureLimit
 from homelab_api.core.redis import Redis
 from homelab_api.modules.auth import security
 from homelab_api.modules.auth import service as auth_service
 from homelab_api.modules.auth.schemas import AuthContext
 from homelab_api.modules.users.models import Family, Role, User
-from homelab_api.modules.users.schemas import ChangePasswordIn, UserCreate
+from homelab_api.modules.users.schemas import ChangePasswordIn, UserCreate, UserOut
 
 # Someone holding a stolen session token must not be able to guess the password.
 PASSWORD_CHANGE_LIMIT = FailureLimit("password-user", limit=5, window_seconds=15 * 60)
@@ -89,6 +90,28 @@ async def get_in_family(session: AsyncSession, caller: AuthContext, user_id: uui
     if user is None:
         raise NotFoundError("User not found.")
     return user
+
+
+async def list_in_family(
+    session: AsyncSession, caller: AuthContext, params: PageParams
+) -> Page[UserOut]:
+    """List the members of the caller's family, oldest account first.
+
+    Includes deactivated members (they carry ``is_active: false``).
+
+    Args:
+        session: Database session.
+        caller: The authenticated caller.
+        params: Pagination parameters.
+
+    Returns:
+        One page of the family's users.
+    """
+    stmt = select(User).where(User.family_id == caller.family_id)
+    page = await paginate(session, stmt, User.id, params)
+    return Page[UserOut](
+        items=[UserOut.model_validate(u) for u in page.items], next_cursor=page.next_cursor
+    )
 
 
 async def _insert_user(session: AsyncSession, user: User) -> User:

@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users?limit=200'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with a page', () => {
+        pm.response.to.have.status(200);
+        const body = pm.response.json();
+        pm.expect(body.items).to.be.an('array');
+        pm.expect(body).to.have.property('next_cursor');
+      });
+      pm.test('lists the member just added, and only one family', () => {
+        const items = pm.response.json().items;
+        pm.expect(items.map((u) => u.id)).to.include(pm.collectionVariables.get('memberId'));
+        pm.expect(new Set(items.map((u) => u.family_id)).size).to.eql(1);
+        items.forEach((u) => pm.expect(u).to.not.have.property('password_hash'));
+      });
+    language: text/javascript
+order: 3500
