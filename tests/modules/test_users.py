@@ -40,6 +40,67 @@ async def test_get_me_needs_auth(client: AsyncClient) -> None:
     assert (await client.get(ME)).status_code == 401
 
 
+# --- GET /users ----------------------------------------------------------------------
+
+
+async def test_list_users_shows_only_my_family_oldest_first(
+    client: AsyncClient, make_user: MakeUser
+) -> None:
+    me = await make_user(Role.CHILD)
+    family = me.user.family_id
+    adult = await make_user(Role.ADULT, family=family)
+    gone = await make_user(Role.GUEST, family=family, is_active=False)
+    stranger = await make_user(Role.ADMIN)
+
+    response = await client.get(USERS, headers=bearer(await login(client, me)))
+
+    assert response.status_code == 200
+    body = response.json()
+    ids = [u["id"] for u in body["items"]]
+    assert ids == [str(me.user.id), str(adult.user.id), str(gone.user.id)]
+    assert str(stranger.user.id) not in ids
+    assert body["items"][2]["is_active"] is False
+    assert all("password_hash" not in u for u in body["items"])
+    assert body["next_cursor"] is None
+
+
+async def test_list_users_pages_with_cursor(client: AsyncClient, make_user: MakeUser) -> None:
+    me = await make_user(Role.ADULT)
+    others = [await make_user(Role.CHILD, family=me.user.family_id) for _ in range(2)]
+    token = await login(client, me)
+
+    first = await client.get(USERS, params={"limit": 2}, headers=bearer(token))
+    assert first.status_code == 200
+    assert [u["id"] for u in first.json()["items"]] == [str(me.user.id), str(others[0].user.id)]
+    cursor = first.json()["next_cursor"]
+    assert cursor
+
+    second = await client.get(USERS, params={"limit": 2, "cursor": cursor}, headers=bearer(token))
+    assert second.status_code == 200
+    assert [u["id"] for u in second.json()["items"]] == [str(others[1].user.id)]
+    assert second.json()["next_cursor"] is None
+
+
+async def test_list_users_invalid_cursor_is_400(client: AsyncClient, make_user: MakeUser) -> None:
+    token = await login(client, await make_user())
+    response = await client.get(USERS, params={"cursor": "not-a-cursor"}, headers=bearer(token))
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_CURSOR"
+
+
+async def test_list_users_validation_error(client: AsyncClient, make_user: MakeUser) -> None:
+    token = await login(client, await make_user())
+    response = await client.get(USERS, params={"limit": 0}, headers=bearer(token))
+
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["field"] == "query.limit"
+
+
+async def test_list_users_needs_auth(client: AsyncClient) -> None:
+    assert (await client.get(USERS)).status_code == 401
+
+
 # --- POST /users ---------------------------------------------------------------------
 
 

@@ -1,4 +1,4 @@
-"""Family members: who am I, add a member, change my password."""
+"""Family members: who am I, list and add members, change my password."""
 
 import uuid
 from typing import Annotated
@@ -13,6 +13,7 @@ from homelab_api.core.errors import (
     NotFoundError,
     problem_responses,
 )
+from homelab_api.core.pagination import PAGINATION_ERRORS, Page, PageQuery
 from homelab_api.core.redis import Redis, get_redis
 from homelab_api.modules.auth.deps import (
     AUTH_ERRORS,
@@ -63,6 +64,22 @@ async def change_password(
     making this request stays signed in.
     """
     await service.change_password(session, redis, caller, body)
+
+
+@router.get(
+    "",
+    summary="List family members",
+    status_code=status.HTTP_200_OK,
+    response_model=Page[UserOut],
+    responses=problem_responses(*PAGINATION_ERRORS, *AUTH_ERRORS),
+)
+async def list_users(caller: CurrentUser, page: PageQuery, session: DbSession) -> Page[UserOut]:
+    """List the members of the caller's family, oldest account first.
+
+    Any role can list their own family. Deactivated members are included, with
+    `is_active: false`. Users of other families never appear.
+    """
+    return await service.list_in_family(session, caller, page)
 
 
 @router.post(
