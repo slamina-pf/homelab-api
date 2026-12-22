@@ -1,4 +1,4 @@
-"""Family members: who am I, list and add members, change my password."""
+"""Family members: who am I, list, add and manage members, change my password."""
 
 import uuid
 from typing import Annotated
@@ -15,21 +15,35 @@ from homelab_api.core.errors import (
 )
 from homelab_api.core.pagination import PAGINATION_ERRORS, Page, PageQuery
 from homelab_api.core.redis import Redis, get_redis
+from homelab_api.core.request_meta import RequestInfo
 from homelab_api.modules.auth.deps import (
     AUTH_ERRORS,
+    PENDING_PASSWORD_AUTH_ERRORS,
     CurrentUser,
+    CurrentUserPendingPasswordChange,
     forbidden_error,
     require_permission,
 )
 from homelab_api.modules.auth.permissions import permissions_for
-from homelab_api.modules.auth.schemas import AuthContext
+from homelab_api.modules.auth.schemas import AuthContext, SessionOut
 from homelab_api.modules.users import service
-from homelab_api.modules.users.schemas import ChangePasswordIn, MeOut, UserCreate, UserOut
+from homelab_api.modules.users.schemas import (
+    ChangePasswordIn,
+    MeOut,
+    ResetPasswordIn,
+    UserCreate,
+    UserOut,
+    UserUpdate,
+)
 
 router = APIRouter(prefix="/users", tags=["users"])
 
 DbSession = Annotated[AsyncSession, Depends(get_session)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
+Admin = Annotated[AuthContext, Depends(require_permission("users.write"))]
+SessionManager = Annotated[AuthContext, Depends(require_permission("sessions.manage"))]
+
+USER_NOT_FOUND = NotFoundError("User not found.")
 
 
 @router.get(
@@ -37,13 +51,14 @@ RedisClient = Annotated[Redis, Depends(get_redis)]
     summary="Get my profile",
     status_code=status.HTTP_200_OK,
     response_model=MeOut,
-    responses=problem_responses(*AUTH_ERRORS, NotFoundError("User not found.")),
+    responses=problem_responses(*PENDING_PASSWORD_AUTH_ERRORS, USER_NOT_FOUND),
 )
-async def get_me(caller: CurrentUser, session: DbSession) -> MeOut:
+async def get_me(caller: CurrentUserPendingPasswordChange, session: DbSession) -> MeOut:
     """Return the signed-in user, including their role, family and permissions.
 
     `permissions` lists what the caller's role allows, so the app can hide actions the
-    role can't use. It is a hint for the UI: every request is still checked.
+    role can't use. It is a hint for the UI: every request is still checked. Works even
+    while the user must change their password (`must_change_password: true`).
     """
     user = await service.get_me(session, caller)
     profile = UserOut.model_validate(user).model_dump()
@@ -56,21 +71,26 @@ async def get_me(caller: CurrentUser, session: DbSession) -> MeOut:
     status_code=status.HTTP_204_NO_CONTENT,
     responses=problem_responses(
         BadRequestError("The current password is wrong.", code="WRONG_PASSWORD"),
-        *AUTH_ERRORS,
-        NotFoundError("User not found."),
+        *PENDING_PASSWORD_AUTH_ERRORS,
+        USER_NOT_FOUND,
         *service.PASSWORD_CHANGE_LIMIT.documented_errors(),
     ),
 )
 async def change_password(
-    body: ChangePasswordIn, caller: CurrentUser, session: DbSession, redis: RedisClient
+    body: ChangePasswordIn,
+    caller: CurrentUserPendingPasswordChange,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
 ) -> None:
     """Change the caller's password.
 
     Needs the current password (`400 WRONG_PASSWORD` if it doesn't match; after 5
     wrong attempts in 15 minutes, `429`). Signs out every other device; the session
-    making this request stays signed in.
+    making this request stays signed in. Clears `must_change_password`, so after an
+    ADMIN's reset this is how the member gets full access back.
     """
-    await service.change_password(session, redis, caller, body)
+    await service.change_password(session, redis, caller, body, meta)
 
 
 @router.get(
@@ -104,7 +124,8 @@ async def create_user(
     body: UserCreate,
     request: Request,
     response: Response,
-    caller: Annotated[AuthContext, Depends(require_permission("users.write"))],
+    caller: Admin,
+    meta: RequestInfo,
     session: DbSession,
 ) -> UserOut:
     """Create an account for a family member. This is the only way to add users.
@@ -112,7 +133,7 @@ async def create_user(
     ADMIN only (`users.write`). The new user joins the caller's family; the family
     can't be chosen. Usernames are unique across all families (`409 USERNAME_TAKEN`).
     """
-    user = await service.create_user(session, caller, body)
+    user = await service.create_user(session, caller, body, meta)
     response.headers["Location"] = str(request.url_for("get_user", user_id=user.id).path)
     return UserOut.model_validate(user)
 
@@ -122,8 +143,181 @@ async def create_user(
     summary="Get a family member",
     status_code=status.HTTP_200_OK,
     response_model=UserOut,
-    responses=problem_responses(*AUTH_ERRORS, NotFoundError("User not found.")),
+    responses=problem_responses(*AUTH_ERRORS, USER_NOT_FOUND),
 )
 async def get_user(caller: CurrentUser, user_id: uuid.UUID, session: DbSession) -> UserOut:
     """Return a member of the caller's family. Users of other families return `404`."""
     return UserOut.model_validate(await service.get_in_family(session, caller, user_id))
+
+
+@router.patch(
+    "/{user_id}",
+    summary="Change a family member",
+    status_code=status.HTTP_200_OK,
+    response_model=UserOut,
+    responses=problem_responses(
+        *AUTH_ERRORS,
+        forbidden_error(),
+        USER_NOT_FOUND,
+        service.cannot_change_self_error(),
+        service.last_admin_error(),
+    ),
+)
+async def update_user(
+    user_id: uuid.UUID,
+    body: UserUpdate,
+    caller: Admin,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
+) -> UserOut:
+    """Change a member's display name or role (JSON Merge Patch: send only what changes).
+
+    ADMIN only (`users.write`). Changing the role signs the member out on every device,
+    so their next sign-in gets the new role's permissions. An ADMIN can't change their own
+    role (`409 CANNOT_CHANGE_SELF`), and the family's last active ADMIN can't be demoted
+    (`409 LAST_ADMIN`). Recorded in the audit log (`MEMBER_UPDATED`).
+    """
+    user = await service.update_member(session, redis, caller, user_id, body, meta)
+    return UserOut.model_validate(user)
+
+
+@router.post(
+    "/{user_id}:deactivate",
+    summary="Deactivate a family member",
+    status_code=status.HTTP_200_OK,
+    response_model=UserOut,
+    responses=problem_responses(
+        *AUTH_ERRORS,
+        forbidden_error(),
+        USER_NOT_FOUND,
+        service.cannot_change_self_error(),
+        service.last_admin_error(),
+    ),
+)
+async def deactivate_user(
+    user_id: uuid.UUID, caller: Admin, meta: RequestInfo, session: DbSession, redis: RedisClient
+) -> UserOut:
+    """Stop a member from signing in and sign them out on every device.
+
+    ADMIN only (`users.write`). Their data is kept; reactivate to undo. Deactivating an
+    inactive member changes nothing. Not allowed on yourself (`409 CANNOT_CHANGE_SELF`)
+    or on the family's last active ADMIN (`409 LAST_ADMIN`). Recorded in the audit log
+    (`MEMBER_DEACTIVATED`).
+    """
+    return UserOut.model_validate(
+        await service.deactivate_member(session, redis, caller, user_id, meta)
+    )
+
+
+@router.post(
+    "/{user_id}:reactivate",
+    summary="Reactivate a family member",
+    status_code=status.HTTP_200_OK,
+    response_model=UserOut,
+    responses=problem_responses(*AUTH_ERRORS, forbidden_error(), USER_NOT_FOUND),
+)
+async def reactivate_user(
+    user_id: uuid.UUID, caller: Admin, meta: RequestInfo, session: DbSession
+) -> UserOut:
+    """Let a deactivated member sign in again with their existing password.
+
+    ADMIN only (`users.write`). Reactivating an active member changes nothing. Recorded
+    in the audit log (`MEMBER_REACTIVATED`).
+    """
+    return UserOut.model_validate(await service.reactivate_member(session, caller, user_id, meta))
+
+
+@router.post(
+    "/{user_id}:reset-password",
+    summary="Reset a family member's password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(
+        *AUTH_ERRORS,
+        forbidden_error(),
+        USER_NOT_FOUND,
+        service.cannot_change_self_error(),
+    ),
+)
+async def reset_user_password(
+    user_id: uuid.UUID,
+    body: ResetPasswordIn,
+    caller: Admin,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
+) -> None:
+    """Give a member a temporary password, e.g. when they forgot theirs.
+
+    ADMIN only (`users.write`). The member is signed out on every device and any sign-in
+    lock-out is lifted. At their next sign-in they must choose their own password: until
+    then their requests return `403 PASSWORD_CHANGE_REQUIRED`. For your own password use
+    `POST /users/me:change-password` (`409 CANNOT_CHANGE_SELF`). Recorded in the audit log
+    (`PASSWORD_RESET`).
+    """
+    await service.reset_member_password(session, redis, caller, user_id, body, meta)
+
+
+@router.get(
+    "/{user_id}/sessions",
+    summary="List a family member's sessions",
+    status_code=status.HTTP_200_OK,
+    response_model=Page[SessionOut],
+    responses=problem_responses(
+        *PAGINATION_ERRORS, *AUTH_ERRORS, forbidden_error(), USER_NOT_FOUND
+    ),
+)
+async def list_user_sessions(
+    user_id: uuid.UUID, caller: SessionManager, page: PageQuery, session: DbSession
+) -> Page[SessionOut]:
+    """List the devices a member is signed in on, oldest first.
+
+    ADMIN only (`sessions.manage`), e.g. to find a lost phone. Members of other families
+    return `404`.
+    """
+    return await service.list_member_sessions(session, caller, user_id, page)
+
+
+@router.delete(
+    "/{user_id}/sessions",
+    summary="Sign a family member out everywhere",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(*AUTH_ERRORS, forbidden_error(), USER_NOT_FOUND),
+)
+async def revoke_user_sessions(
+    user_id: uuid.UUID,
+    caller: SessionManager,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
+) -> None:
+    """End every session of a member. Their tokens stop working immediately.
+
+    ADMIN only (`sessions.manage`). Repeating it changes nothing. Recorded in the audit
+    log (`ALL_SESSIONS_REVOKED`) when at least one session was ended.
+    """
+    await service.revoke_member_sessions(session, redis, caller, user_id, meta)
+
+
+@router.delete(
+    "/{user_id}/sessions/{session_id}",
+    summary="Sign a family member out of a device",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(
+        *AUTH_ERRORS, forbidden_error(), USER_NOT_FOUND, NotFoundError("Session not found.")
+    ),
+)
+async def revoke_user_session(
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+    caller: SessionManager,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
+) -> None:
+    """End one of a member's sessions, e.g. a lost phone. Its token stops working at once.
+
+    ADMIN only (`sessions.manage`). Sessions already ended, or of someone else, return
+    `404`. Recorded in the audit log (`SESSION_REVOKED`).
+    """
+    await service.revoke_member_session(session, redis, caller, user_id, session_id, meta)

@@ -1,0 +1,32 @@
+$kind: http-request
+description: Newest first. Earlier folders signed in and added a member, so those events are here.
+url: '{{baseUrl}}/api/v1/audit-events?limit=200'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with a page', () => {
+        pm.response.to.have.status(200);
+        const body = pm.response.json();
+        pm.expect(body.items).to.be.an('array').that.is.not.empty;
+        pm.expect(body).to.have.property('next_cursor');
+      });
+      pm.test('events have the documented shape, newest first', () => {
+        const items = pm.response.json().items;
+        items.forEach((e) => {
+          pm.expect(e).to.include.keys('id', 'created_at', 'type', 'actor_id', 'subject_user_id', 'ip', 'user_agent', 'details');
+          pm.expect(e.details).to.be.an('object');
+        });
+        const ids = items.map((e) => e.id);
+        pm.expect(ids).to.eql([...ids].sort().reverse());
+      });
+      pm.test('records the member added by the users folder', () => {
+        const created = pm.response.json().items.find(
+          (e) => e.type === 'MEMBER_CREATED' && e.subject_user_id === pm.collectionVariables.get('memberId'));
+        pm.expect(created, 'MEMBER_CREATED event').to.be.an('object');
+        pm.expect(created.details.via).to.eql('api');
+      });
+    language: text/javascript
+order: 1000

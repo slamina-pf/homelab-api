@@ -17,7 +17,7 @@ instead of silently ignoring it.
 ```sh
 uv sync                                    # install deps
 uv run ruff format . && uv run ruff check . # style + docstrings
-uv run pytest                              # needs: docker compose up -d db redis
+uv run pytest                              # needs: docker compose up -d db redis garage
 uv run alembic revision --autogenerate -m "<message>"   # then READ the file
 uv run alembic upgrade head
 postman collection run postman/collections/homelab-api \
@@ -50,8 +50,20 @@ script piped into `newgrp docker` (`sg` is not installed).
   it to services; `require_permission("<module>.<action>")` for role checks, with the
   role → permission table in `modules/auth/permissions.py`. Services filter by
   `caller.family_id` (SEC-02).
+- Visibility: owned rows use `FamilyOwnedMixin` (`core/visibility.py`: `family_id`,
+  `owner_id`, `visibility` FAMILY/PRIVATE/SHARED). Filter reads with
+  `sharing.service.visible_to(Model, caller)`, check writes with `can_modify(row, caller,
+  "<module>.write")`, manage shares with `set_shares` / `delete_shares` (SEC-02).
+- Files: store uploads with `files.service.store(...)` (size cap, type sniffed from the
+  bytes against the purpose's allowlist, avatars re-encoded), keep the returned `File.id`;
+  delete with `files.service.delete(...)`. Never call the object store directly. Upload
+  routes document `*files.service.STORE_ERRORS`. Downloads: `GET /files/{file_id}/content`.
 - Redis: `core/redis.py` (`get_redis` dependency, `key(...)` for namespaced keys). Redis is a
   cache and coordinator, never the only copy of data; Postgres is the source of truth.
+- Audit log: `modules/audit/service.py` `record(...)` for security events (sign-ins,
+  password and member changes). Call it before the commit of the change it describes;
+  it never commits. Routers pass `meta: RequestInfo` (`core/request_meta.py`: client IP
+  and user agent) down to services. Never put secrets in `details`.
 - Rate limits: `core/ratelimit.py` `FailureLimit` (Redis-backed, shared across replicas).
 - Accounts: no sign-up. `uv run homelab-api create-admin` / `set-password` (`cli.py`);
   after that, ADMINs add members with `POST /api/v1/users`.

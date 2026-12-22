@@ -10,8 +10,14 @@ from homelab_api.core.db import get_session
 from homelab_api.core.errors import NotFoundError, UnauthorizedError, problem_responses
 from homelab_api.core.pagination import PAGINATION_ERRORS, Page, PageQuery
 from homelab_api.core.redis import Redis, get_redis
+from homelab_api.core.request_meta import RequestInfo
 from homelab_api.modules.auth import service
-from homelab_api.modules.auth.deps import AUTH_ERRORS, CurrentUser
+from homelab_api.modules.auth.deps import (
+    AUTH_ERRORS,
+    PENDING_PASSWORD_AUTH_ERRORS,
+    CurrentUser,
+    CurrentUserPendingPasswordChange,
+)
 from homelab_api.modules.auth.schemas import LoginIn, SessionOut, TokenOut
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -31,14 +37,22 @@ RedisClient = Annotated[Redis, Depends(get_redis)]
     ),
 )
 async def login(
-    body: LoginIn, request: Request, response: Response, session: DbSession, redis: RedisClient
+    body: LoginIn,
+    request: Request,
+    response: Response,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
 ) -> TokenOut:
     """Exchange a username and password for a session token.
 
     Public: no token needed. There is no sign-up; accounts are created by an ADMIN.
     A wrong password, an unknown username and a deactivated account all return the
-    same `401 INVALID_CREDENTIALS`. After 5 failures for one username, or 20 from one
-    IP, within 15 minutes, returns `429` with `Retry-After`. Returns `503` if the rate
+    same `401 INVALID_CREDENTIALS`. If an ADMIN reset the password, the token comes with
+    `must_change_password: true` and only works for `GET /users/me`,
+    `POST /users/me:change-password` and signing out until a new password is set.
+    After 5 failures for one username, or 20 from one IP, within 15 minutes, returns
+    `429` with `Retry-After`. Returns `503` if the rate
     limiter's store (Redis) is down, rather than allowing unlimited guesses.
     """
     token = await service.login(
@@ -46,8 +60,7 @@ async def login(
         redis,
         username=body.username,
         password=body.password,
-        client_ip=request.client.host if request.client else "unknown",
-        user_agent=request.headers.get("user-agent"),
+        meta=meta,
     )
     response.headers["Location"] = str(
         request.url_for("get_session", session_id=token.session_id).path
@@ -76,11 +89,19 @@ async def list_sessions(
     "/current",
     summary="Sign out",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=problem_responses(*AUTH_ERRORS),
+    responses=problem_responses(*PENDING_PASSWORD_AUTH_ERRORS),
 )
-async def logout(caller: CurrentUser, session: DbSession, redis: RedisClient) -> None:
-    """End the session making this request. Its token stops working immediately."""
-    await service.logout(session, redis, caller)
+async def logout(
+    caller: CurrentUserPendingPasswordChange,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
+) -> None:
+    """End the session making this request. Its token stops working immediately.
+
+    Works even while the user must change their password.
+    """
+    await service.logout(session, redis, caller, meta)
 
 
 @router.get(
@@ -102,10 +123,14 @@ async def get_session(caller: CurrentUser, session_id: uuid.UUID, session: DbSes
     responses=problem_responses(*AUTH_ERRORS, NotFoundError("Session not found.")),
 )
 async def revoke_session(
-    caller: CurrentUser, session_id: uuid.UUID, session: DbSession, redis: RedisClient
+    caller: CurrentUser,
+    session_id: uuid.UUID,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
 ) -> None:
     """End one of the caller's sessions, e.g. a lost phone. Its token stops working immediately.
 
     Other users' sessions, and sessions already ended, return `404`.
     """
-    await service.revoke_session(session, redis, caller, session_id)
+    await service.revoke_session(session, redis, caller, session_id, meta)

@@ -25,13 +25,17 @@ _bearer = HTTPBearer(
 )
 
 
-async def current_user(
+async def current_user_pending_password_change(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(_bearer)],
     session: Annotated[AsyncSession, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
 ) -> AuthContext:
-    """Authenticate the request's bearer token.
+    """Authenticate the request's bearer token, even if the password must be changed.
+
+    Only for the routes a user who must change their password still needs: their
+    profile, changing the password, and signing out. Every other route uses
+    ``CurrentUser``.
 
     Args:
         request: The current request; its ``state.user_id`` is set for the access log.
@@ -52,14 +56,43 @@ async def current_user(
     return ctx
 
 
+CurrentUserPendingPasswordChange = Annotated[
+    AuthContext, Depends(current_user_pending_password_change)
+]
+
+
+async def current_user(ctx: CurrentUserPendingPasswordChange) -> AuthContext:
+    """Authenticate the request and require a password that doesn't need changing.
+
+    Args:
+        ctx: The authenticated caller.
+
+    Returns:
+        The caller's context.
+
+    Raises:
+        UnauthorizedError: No token, or ``INVALID_TOKEN`` / ``SESSION_EXPIRED``.
+        ForbiddenError: ``PASSWORD_CHANGE_REQUIRED`` after an ADMIN reset the password.
+    """
+    if ctx.must_change_password:
+        raise service.password_change_required_error()
+    return ctx
+
+
 CurrentUser = Annotated[AuthContext, Depends(current_user)]
 
-# The 401s any route taking ``CurrentUser`` can return; document them with
-# ``problem_responses(*AUTH_ERRORS, ...)`` (DOC-07).
-AUTH_ERRORS: tuple[ApiError, ...] = (
+# The errors any route taking ``CurrentUserPendingPasswordChange`` can return.
+PENDING_PASSWORD_AUTH_ERRORS: tuple[ApiError, ...] = (
     service.missing_token_error(),
     service.invalid_token_error(),
     service.session_expired_error(),
+)
+
+# The errors any route taking ``CurrentUser`` can return; document them with
+# ``problem_responses(*AUTH_ERRORS, ...)`` (DOC-07).
+AUTH_ERRORS: tuple[ApiError, ...] = (
+    *PENDING_PASSWORD_AUTH_ERRORS,
+    service.password_change_required_error(),
 )
 
 

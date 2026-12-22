@@ -1,4 +1,4 @@
-"""Shared fixtures. Needs PostgreSQL and Redis: docker compose up -d db redis."""
+"""Shared fixtures. Needs PostgreSQL, Redis and Garage: docker compose up -d db redis garage."""
 
 import os
 import re
@@ -23,6 +23,7 @@ from homelab_api.core.db import SessionLocal  # noqa: E402
 from homelab_api.core.redis import Redis, get_redis  # noqa: E402
 from homelab_api.main import app  # noqa: E402
 from homelab_api.modules.auth import security  # noqa: E402
+from homelab_api.modules.files.clients import ObjectStoreError  # noqa: E402
 from homelab_api.modules.users.models import Family, Role, User  # noqa: E402
 
 PASSWORD = "correct horse battery"
@@ -183,6 +184,18 @@ class BrokenRedis:
 
     get = set = delete = ping = eval = _afail
     pipeline = _fail
+
+
+class BrokenObjectStore:
+    """Stands in for an object store that is down: every call fails."""
+
+    async def _fail(self, *_args, **_kwargs):
+        raise ObjectStoreError("object store is down")
+
+    put = open = delete = exists = _fail
+
+    async def ping(self) -> bool:
+        return False
 
 
 @pytest.fixture

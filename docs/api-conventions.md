@@ -46,6 +46,8 @@ every source, with its version and an archived copy, is in [§16](#16-sources).
 | 403 Forbidden | Authenticated, but the role isn't allowed this action on a resource they can see |
 | 404 Not Found | Doesn't exist **or** the caller may not know it exists (see SEC-02) |
 | 409 Conflict | State conflict: duplicate, already closed, version mismatch |
+| 413 Content Too Large | Upload bigger than `MAX_UPLOAD_BYTES` |
+| 415 Unsupported Media Type | Upload whose actual content (sniffed, not the declared type) isn't accepted |
 | 422 Unprocessable Content | Body/query failed validation |
 | 429 Too Many Requests | Rate limited; include `Retry-After` ([Z] 153) |
 | 500 / 503 | Server bug / dependency down (DB, Immich) |
@@ -110,7 +112,7 @@ Example:
 | ID | Level | Rule | Source |
 |---|---|---|---|
 | SEC-01 | MUST | Every route requires authentication except `/api/v1/health`, sign-in (`POST /api/v1/sessions`) and the OpenAPI docs. Use the shared `CurrentUser` dependency (`modules/auth/deps.py`); never parse tokens inside a route. | [Z] 104, [OWASP] API2 |
-| SEC-02 | MUST | **Object-level authorization on every query.** Every family-owned table has `family_id` (and `owner_id` where private); every service query filters by the caller's family and visibility. A resource the caller can't see returns **404**, not 403, so IDs can't be probed. | [OWASP] API1 (BOLA) |
+| SEC-02 | MUST | **Object-level authorization on every query.** Every family-owned table has `family_id` (and `owner_id` where private); every service query filters by the caller's family and visibility. Tables with owned rows use `FamilyOwnedMixin` (`core/visibility.py`); reads filter with `sharing.service.visible_to(Model, caller)` and writes check `sharing.service.can_modify(...)`, never hand-written conditions. A resource the caller can't see returns **404**, not 403, so IDs can't be probed. | [OWASP] API1 (BOLA) |
 | SEC-03 | MUST | Role checks (ADMIN, ADULT, CHILD, GUEST) use the shared `require_permission(...)` dependency, defined once in `modules/auth/deps.py`. Never compare role strings inside an endpoint. | [Z] 105, [OWASP] API5 |
 | SEC-04 | MUST | Permissions are named `<module>.<action>` (`finances.read`, `finances.write`, `chores.approve`) and mapped to roles in one table (`modules/auth/permissions.py`). | [Z] 225 (adapted) |
 | SEC-05 | MUST | Secrets come from environment variables, never committed. `.env` is git-ignored; `.env.example` documents every variable. | [12F] III |

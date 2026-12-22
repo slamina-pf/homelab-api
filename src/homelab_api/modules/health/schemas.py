@@ -17,3 +17,6 @@ class HealthOut(BaseModel):
         description="Redis connectivity (session cache and sign-in rate limits).",
         examples=["ok"],
     )
+    storage: Literal["ok", "error"] = Field(
+        description="Object store connectivity (uploaded files).", examples=["ok"]
+    )

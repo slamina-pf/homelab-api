@@ -126,6 +126,20 @@ class ConflictError(ApiError):
     code = "CONFLICT"
 
 
+class ContentTooLargeError(ApiError):
+    """An upload is bigger than the server accepts (413)."""
+
+    status = HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    code = "CONTENT_TOO_LARGE"
+
+
+class UnsupportedMediaTypeError(ApiError):
+    """An upload's actual content isn't a type this endpoint accepts (415)."""
+
+    status = HTTPStatus.UNSUPPORTED_MEDIA_TYPE
+    code = "UNSUPPORTED_MEDIA_TYPE"
+
+
 class TooManyRequestsError(ApiError):
     """Rate limit hit (429, SEC-06). Sends ``Retry-After``."""
 
