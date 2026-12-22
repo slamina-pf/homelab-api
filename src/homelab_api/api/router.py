@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from homelab_api.modules.audit.router import router as audit_router
 from homelab_api.modules.auth.router import router as sessions_router
+from homelab_api.modules.files.router import router as files_router
 from homelab_api.modules.health.router import router as health_router
 from homelab_api.modules.users.router import router as users_router
 
@@ -15,3 +16,4 @@ api_router.include_router(health_router)
 api_router.include_router(sessions_router)
 api_router.include_router(users_router)
 api_router.include_router(audit_router)
+api_router.include_router(files_router)

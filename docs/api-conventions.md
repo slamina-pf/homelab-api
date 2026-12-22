@@ -46,6 +46,8 @@ every source, with its version and an archived copy, is in [§16](#16-sources).
 | 403 Forbidden | Authenticated, but the role isn't allowed this action on a resource they can see |
 | 404 Not Found | Doesn't exist **or** the caller may not know it exists (see SEC-02) |
 | 409 Conflict | State conflict: duplicate, already closed, version mismatch |
+| 413 Content Too Large | Upload bigger than `MAX_UPLOAD_BYTES` |
+| 415 Unsupported Media Type | Upload whose actual content (sniffed, not the declared type) isn't accepted |
 | 422 Unprocessable Content | Body/query failed validation |
 | 429 Too Many Requests | Rate limited; include `Retry-After` ([Z] 153) |
 | 500 / 503 | Server bug / dependency down (DB, Immich) |

@@ -14,14 +14,16 @@ from homelab_api.core.db import engine
 from homelab_api.core.errors import install_problem_openapi, register_error_handlers
 from homelab_api.core.logging import configure_logging
 from homelab_api.core.middleware import register_middleware
+from homelab_api.modules.files import clients as files_clients
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Release database and Redis connections on shutdown."""
+    """Release database, Redis and object store connections on shutdown."""
     yield
     await engine.dispose()
     await redis.close()
+    await files_clients.close()
 
 
 def create_app() -> FastAPI:

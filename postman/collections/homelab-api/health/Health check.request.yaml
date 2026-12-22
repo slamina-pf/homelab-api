@@ -9,11 +9,12 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test('responds 200', () => pm.response.to.have.status(200));
-      pm.test('API and database are ok', () => {
+      pm.test('API and its dependencies are ok', () => {
         const body = pm.response.json();
         pm.expect(body.status).to.eql('ok');
         pm.expect(body.db).to.eql('ok');
         pm.expect(body.redis).to.eql('ok');
+        pm.expect(body.storage).to.eql('ok');
         pm.expect(body.version).to.be.a('string');
       });
       pm.test('responds in under 500 ms', () => pm.expect(pm.response.responseTime).to.be.below(500));

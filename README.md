@@ -19,6 +19,7 @@ src/homelab_api/
 alembic/               database migrations
 tests/                 pytest
 postman/               Postman collections (v3 YAML), environments, agent skills
+garage/garage.toml     object store config (no secrets; those come from .env)
 docs/api-conventions.md  the API standard every change follows (rules with sources)
 .claude/               Claude Code skills, review/docs subagents and hooks
 ```
@@ -26,9 +27,19 @@ docs/api-conventions.md  the API standard every change follows (rules with sourc
 ## Run it
 
 ```sh
-cp .env.example .env              # then change the passwords in POSTGRES_*, DATABASE_URL, REDIS_*
+cp .env.example .env              # then set the passwords and keys (see the comments in it)
 docker compose up -d --build      # API on http://localhost:8000, docs at /docs
 ```
+
+Uploaded files (avatars, documents, receipts) live in [Garage](https://garagehq.deuxfleurs.fr/),
+an S3-compatible object store that runs as the `garage` service. On first start it creates
+its bucket and the API's access key from `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`. Files
+are only ever served through the API (`GET /api/v1/files/{id}/content`), which checks who
+may see them; Garage's port is bound to localhost only.
+
+**Backups** must cover the `garagemeta` and `garagedata` volumes as well as `pgdata`: the
+database holds each file's metadata and the volumes hold its bytes. Back them up together
+(stop the `garage` service, or snapshot both at the same time) so they match.
 
 ## Accounts
 
@@ -66,7 +77,7 @@ Compose trusts the Docker network gateway (`172.29.53.1`) by default.
 
 ```sh
 uv sync                           # creates .venv with all dependencies
-docker compose up -d db redis     # only PostgreSQL and Redis
+docker compose up -d db redis garage   # PostgreSQL, Redis and the object store
 uv run alembic upgrade head
 uv run homelab-api create-admin --family "Dev" --username admin --display-name Admin
 uv run uvicorn homelab_api.main:app --reload
