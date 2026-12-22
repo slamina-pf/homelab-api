@@ -50,6 +50,10 @@ script piped into `newgrp docker` (`sg` is not installed).
   it to services; `require_permission("<module>.<action>")` for role checks, with the
   role → permission table in `modules/auth/permissions.py`. Services filter by
   `caller.family_id` (SEC-02).
+- Visibility: owned rows use `FamilyOwnedMixin` (`core/visibility.py`: `family_id`,
+  `owner_id`, `visibility` FAMILY/PRIVATE/SHARED). Filter reads with
+  `sharing.service.visible_to(Model, caller)`, check writes with `can_modify(row, caller,
+  "<module>.write")`, manage shares with `set_shares` / `delete_shares` (SEC-02).
 - Redis: `core/redis.py` (`get_redis` dependency, `key(...)` for namespaced keys). Redis is a
   cache and coordinator, never the only copy of data; Postgres is the source of truth.
 - Audit log: `modules/audit/service.py` `record(...)` for security events (sign-ins,

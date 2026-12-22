@@ -82,6 +82,25 @@ async def get_by_id(session: AsyncSession, user_id: uuid.UUID) -> User | None:
     return await session.get(User, user_id)
 
 
+async def all_active_in_family(
+    session: AsyncSession, family_id: uuid.UUID, user_ids: set[uuid.UUID]
+) -> bool:
+    """Check that every ID is an active member of a family. For other services.
+
+    Args:
+        session: Database session.
+        family_id: The family.
+        user_ids: The IDs to check.
+
+    Returns:
+        True if all of them are active members of ``family_id``.
+    """
+    found = await session.scalars(
+        select(User.id).where(User.id.in_(user_ids), User.family_id == family_id, User.is_active)
+    )
+    return set(found.all()) == user_ids
+
+
 async def get_me(session: AsyncSession, caller: AuthContext) -> User:
     """Return the signed-in user.
 
