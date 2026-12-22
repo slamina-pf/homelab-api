@@ -46,6 +46,14 @@ forgotten password (this also signs the user out everywhere):
 docker compose exec api homelab-api set-password --username sofia
 ```
 
+Security events (sign-ins, password changes, member changes) are in
+`GET /api/v1/audit-events` for ADMINs. Delete the ones older than `AUDIT_RETENTION_DAYS`
+(365 by default) with a daily cron job or timer:
+
+```sh
+docker compose exec api homelab-api prune-audit
+```
+
 Sign in with `POST /api/v1/sessions` and send the returned token as
 `Authorization: Bearer <token>`. Sessions are stored in PostgreSQL and cached in Redis;
 they expire after 30 days without use and 90 days after sign-in.

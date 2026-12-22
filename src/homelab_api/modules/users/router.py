@@ -15,6 +15,7 @@ from homelab_api.core.errors import (
 )
 from homelab_api.core.pagination import PAGINATION_ERRORS, Page, PageQuery
 from homelab_api.core.redis import Redis, get_redis
+from homelab_api.core.request_meta import RequestInfo
 from homelab_api.modules.auth.deps import (
     AUTH_ERRORS,
     CurrentUser,
@@ -62,7 +63,11 @@ async def get_me(caller: CurrentUser, session: DbSession) -> MeOut:
     ),
 )
 async def change_password(
-    body: ChangePasswordIn, caller: CurrentUser, session: DbSession, redis: RedisClient
+    body: ChangePasswordIn,
+    caller: CurrentUser,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
 ) -> None:
     """Change the caller's password.
 
@@ -70,7 +75,7 @@ async def change_password(
     wrong attempts in 15 minutes, `429`). Signs out every other device; the session
     making this request stays signed in.
     """
-    await service.change_password(session, redis, caller, body)
+    await service.change_password(session, redis, caller, body, meta)
 
 
 @router.get(
@@ -105,6 +110,7 @@ async def create_user(
     request: Request,
     response: Response,
     caller: Annotated[AuthContext, Depends(require_permission("users.write"))],
+    meta: RequestInfo,
     session: DbSession,
 ) -> UserOut:
     """Create an account for a family member. This is the only way to add users.
@@ -112,7 +118,7 @@ async def create_user(
     ADMIN only (`users.write`). The new user joins the caller's family; the family
     can't be chosen. Usernames are unique across all families (`409 USERNAME_TAKEN`).
     """
-    user = await service.create_user(session, caller, body)
+    user = await service.create_user(session, caller, body, meta)
     response.headers["Location"] = str(request.url_for("get_user", user_id=user.id).path)
     return UserOut.model_validate(user)
 

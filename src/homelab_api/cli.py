@@ -4,6 +4,7 @@ The API has no sign-up. Run these on the server (or as a Kubernetes Job) instead
 
     homelab-api create-admin --family "Familia Pérez" --username mama --display-name "Mamá"
     homelab-api set-password --username sofia
+    homelab-api prune-audit        # delete security events past the retention period
 
 Passwords are prompted for, or read from stdin with ``--password-stdin``, never taken
 as arguments (they would end up in shell history and process lists).
@@ -17,8 +18,10 @@ import sys
 from pydantic import TypeAdapter, ValidationError
 
 from homelab_api.core import redis as redis_core
+from homelab_api.core.config import get_settings
 from homelab_api.core.db import SessionLocal, engine
 from homelab_api.core.errors import ApiError
+from homelab_api.modules.audit import service as audit_service
 from homelab_api.modules.users import service
 from homelab_api.modules.users.schemas import Password, Username
 
@@ -68,7 +71,14 @@ async def _set_password(args: argparse.Namespace, password: str) -> str:
     return f"Password changed for {user.username!r}; all their sessions were signed out."
 
 
-async def _run(args: argparse.Namespace, password: str) -> str:
+async def _prune_audit(_args: argparse.Namespace, _password: str | None) -> str:
+    days = get_settings().audit_retention_days
+    async with SessionLocal() as session:
+        deleted = await audit_service.prune(session, older_than_days=days)
+    return f"Deleted {deleted} security events older than {days} days."
+
+
+async def _run(args: argparse.Namespace, password: str | None) -> str:
     try:
         return await args.handler(args, password)
     finally:
@@ -101,9 +111,15 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument(
             "--password-stdin", action="store_true", help="Read the password from stdin."
         )
+        sub.set_defaults(needs_password=True)
+
+    prune = commands.add_parser(
+        "prune-audit", help="Delete security events older than AUDIT_RETENTION_DAYS (365)."
+    )
+    prune.set_defaults(handler=_prune_audit, needs_password=False)
 
     args = parser.parse_args(argv)
-    password = _read_password(args.password_stdin)
+    password = _read_password(args.password_stdin) if args.needs_password else None
     try:
         print(asyncio.run(_run(args, password)))
     except ApiError as exc:

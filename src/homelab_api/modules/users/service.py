@@ -14,6 +14,9 @@ from homelab_api.core.errors import BadRequestError, ConflictError, NotFoundErro
 from homelab_api.core.pagination import Page, PageParams, paginate
 from homelab_api.core.ratelimit import FailureLimit
 from homelab_api.core.redis import Redis
+from homelab_api.core.request_meta import RequestMeta
+from homelab_api.modules.audit import service as audit
+from homelab_api.modules.audit.models import AuditEventType
 from homelab_api.modules.auth import security
 from homelab_api.modules.auth import service as auth_service
 from homelab_api.modules.auth.schemas import AuthContext
@@ -114,23 +117,43 @@ async def list_in_family(
     )
 
 
-async def _insert_user(session: AsyncSession, user: User) -> User:
+async def _insert_user(
+    session: AsyncSession,
+    user: User,
+    *,
+    actor_id: uuid.UUID | None,
+    meta: RequestMeta | None,
+    via: str,
+) -> User:
     session.add(user)
     try:
-        await session.commit()
+        await session.flush()
     except IntegrityError as exc:
         await session.rollback()
         raise ConflictError("That username is already taken.", code="USERNAME_TAKEN") from exc
+    audit.record(
+        session,
+        AuditEventType.MEMBER_CREATED,
+        family_id=user.family_id,
+        actor_id=actor_id,
+        subject_user_id=user.id,
+        meta=meta,
+        details={"role": user.role.value, "via": via},
+    )
+    await session.commit()
     return user
 
 
-async def create_user(session: AsyncSession, caller: AuthContext, data: UserCreate) -> User:
+async def create_user(
+    session: AsyncSession, caller: AuthContext, data: UserCreate, meta: RequestMeta
+) -> User:
     """Add a member to the caller's family. The route checks ``users.write``.
 
     Args:
         session: Database session.
         caller: The authenticated ADMIN.
         data: The new member's details.
+        meta: Where the request came from, for the audit log.
 
     Returns:
         The created user.
@@ -145,11 +168,15 @@ async def create_user(session: AsyncSession, caller: AuthContext, data: UserCrea
         password_hash=await security.hash_password(data.password),
         role=data.role,
     )
-    return await _insert_user(session, user)
+    return await _insert_user(session, user, actor_id=caller.user_id, meta=meta, via="api")
 
 
 async def change_password(
-    session: AsyncSession, redis: Redis, caller: AuthContext, data: ChangePasswordIn
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    data: ChangePasswordIn,
+    meta: RequestMeta,
 ) -> None:
     """Change the caller's password and sign out their other devices.
 
@@ -158,6 +185,7 @@ async def change_password(
         redis: Redis client, for the rate limit and session cache.
         caller: The authenticated caller.
         data: Current and new password.
+        meta: Where the request came from, for the audit log.
 
     Raises:
         TooManyRequestsError: Too many wrong current passwords recently.
@@ -172,7 +200,15 @@ async def change_password(
     await PASSWORD_CHANGE_LIMIT.reset(redis, subject)
 
     user.password_hash = await security.hash_password(data.new_password)
-    await session.commit()
+    audit.record(
+        session,
+        AuditEventType.PASSWORD_CHANGED,
+        family_id=caller.family_id,
+        actor_id=caller.user_id,
+        subject_user_id=caller.user_id,
+        meta=meta,
+    )
+    # Commits the new hash, the audit row and the revocations together.
     await auth_service.revoke_other_sessions(session, redis, caller)
 
 
@@ -204,7 +240,7 @@ async def create_family_with_admin(
         password_hash=await security.hash_password(password),
         role=Role.ADMIN,
     )
-    return await _insert_user(session, user)
+    return await _insert_user(session, user, actor_id=None, meta=None, via="cli")
 
 
 async def set_password(
@@ -230,7 +266,15 @@ async def set_password(
     if user is None:
         raise NotFoundError("User not found.")
     user.password_hash = await security.hash_password(password)
-    await session.commit()
+    audit.record(
+        session,
+        AuditEventType.PASSWORD_RESET,
+        family_id=user.family_id,
+        actor_id=None,
+        subject_user_id=user.id,
+        details={"via": "cli"},
+    )
+    # Commits the new hash, the audit row and the revocations together.
     await auth_service.revoke_all_for_user(session, redis, user.id)
     await auth_service.clear_login_limits(redis, user.username)
     return user

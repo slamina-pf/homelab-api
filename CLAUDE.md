@@ -52,6 +52,10 @@ script piped into `newgrp docker` (`sg` is not installed).
   `caller.family_id` (SEC-02).
 - Redis: `core/redis.py` (`get_redis` dependency, `key(...)` for namespaced keys). Redis is a
   cache and coordinator, never the only copy of data; Postgres is the source of truth.
+- Audit log: `modules/audit/service.py` `record(...)` for security events (sign-ins,
+  password and member changes). Call it before the commit of the change it describes;
+  it never commits. Routers pass `meta: RequestInfo` (`core/request_meta.py`: client IP
+  and user agent) down to services. Never put secrets in `details`.
 - Rate limits: `core/ratelimit.py` `FailureLimit` (Redis-backed, shared across replicas).
 - Accounts: no sign-up. `uv run homelab-api create-admin` / `set-password` (`cli.py`);
   after that, ADMINs add members with `POST /api/v1/users`.
