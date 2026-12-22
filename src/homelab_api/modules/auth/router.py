@@ -12,7 +12,12 @@ from homelab_api.core.pagination import PAGINATION_ERRORS, Page, PageQuery
 from homelab_api.core.redis import Redis, get_redis
 from homelab_api.core.request_meta import RequestInfo
 from homelab_api.modules.auth import service
-from homelab_api.modules.auth.deps import AUTH_ERRORS, CurrentUser
+from homelab_api.modules.auth.deps import (
+    AUTH_ERRORS,
+    PENDING_PASSWORD_AUTH_ERRORS,
+    CurrentUser,
+    CurrentUserPendingPasswordChange,
+)
 from homelab_api.modules.auth.schemas import LoginIn, SessionOut, TokenOut
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -43,8 +48,11 @@ async def login(
 
     Public: no token needed. There is no sign-up; accounts are created by an ADMIN.
     A wrong password, an unknown username and a deactivated account all return the
-    same `401 INVALID_CREDENTIALS`. After 5 failures for one username, or 20 from one
-    IP, within 15 minutes, returns `429` with `Retry-After`. Returns `503` if the rate
+    same `401 INVALID_CREDENTIALS`. If an ADMIN reset the password, the token comes with
+    `must_change_password: true` and only works for `GET /users/me`,
+    `POST /users/me:change-password` and signing out until a new password is set.
+    After 5 failures for one username, or 20 from one IP, within 15 minutes, returns
+    `429` with `Retry-After`. Returns `503` if the rate
     limiter's store (Redis) is down, rather than allowing unlimited guesses.
     """
     token = await service.login(
@@ -81,12 +89,18 @@ async def list_sessions(
     "/current",
     summary="Sign out",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=problem_responses(*AUTH_ERRORS),
+    responses=problem_responses(*PENDING_PASSWORD_AUTH_ERRORS),
 )
 async def logout(
-    caller: CurrentUser, meta: RequestInfo, session: DbSession, redis: RedisClient
+    caller: CurrentUserPendingPasswordChange,
+    meta: RequestInfo,
+    session: DbSession,
+    redis: RedisClient,
 ) -> None:
-    """End the session making this request. Its token stops working immediately."""
+    """End the session making this request. Its token stops working immediately.
+
+    Works even while the user must change their password.
+    """
     await service.logout(session, redis, caller, meta)
 
 

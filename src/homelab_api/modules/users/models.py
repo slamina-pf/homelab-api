@@ -3,7 +3,7 @@
 import enum
 import uuid
 
-from sqlalchemy import Boolean, Enum, ForeignKey, String, true
+from sqlalchemy import Boolean, Enum, ForeignKey, String, false, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from homelab_api.core.db import Base
@@ -44,3 +44,7 @@ class User(IdMixin, TimestampMixin, Base):
         Enum(Role, native_enum=False, create_constraint=True, length=16, name="role")
     )
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=true(), default=True)
+    # Set when an ADMIN resets the password; cleared when the user picks their own.
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, server_default=false(), default=False
+    )

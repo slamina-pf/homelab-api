@@ -1,0 +1,15 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/{{managedId}}/sessions'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with the member\'s session', () => {
+        pm.response.to.have.status(200);
+        const ids = pm.response.json().items.map((s) => s.id);
+        pm.expect(ids).to.include(pm.collectionVariables.get('managedSessionId'));
+      });
+    language: text/javascript
+order: 9700

@@ -33,6 +33,7 @@ class TokenOut(BaseModel):
                     "token_type": "Bearer",
                     "expires_at": "2027-01-09T15:04:05Z",
                     "session_id": "0193b5c4-7e2a-7c3d-9f10-2b4c6d8e0a1f",
+                    "must_change_password": False,
                 }
             ]
         }
@@ -47,6 +48,12 @@ class TokenOut(BaseModel):
         "expiry), up to a maximum age after sign-in."
     )
     session_id: uuid.UUID = Field(description="ID of this session, for `DELETE /sessions/{id}`.")
+    must_change_password: bool = Field(
+        default=False,
+        description="True after an ADMIN reset the password: until the user sets a new one "
+        "with `POST /users/me:change-password`, other requests return "
+        "`403 PASSWORD_CHANGE_REQUIRED`.",
+    )
 
 
 class SessionOut(BaseModel):
@@ -93,3 +100,5 @@ class AuthContext(BaseModel):
     role: Role
     session_created_at: datetime
     expires_at: datetime
+    # Defaults to False so entries cached before this field existed still parse.
+    must_change_password: bool = False

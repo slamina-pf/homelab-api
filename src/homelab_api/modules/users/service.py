@@ -4,13 +4,19 @@ There is no self sign-up: users are created by the CLI (first family and its ADM
 or by an ADMIN through the API, always inside the ADMIN's own family (SEC-02).
 """
 
+import logging
 import uuid
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from homelab_api.core.errors import BadRequestError, ConflictError, NotFoundError
+from homelab_api.core.errors import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    ServiceUnavailableError,
+)
 from homelab_api.core.pagination import Page, PageParams, paginate
 from homelab_api.core.ratelimit import FailureLimit
 from homelab_api.core.redis import Redis
@@ -19,9 +25,32 @@ from homelab_api.modules.audit import service as audit
 from homelab_api.modules.audit.models import AuditEventType
 from homelab_api.modules.auth import security
 from homelab_api.modules.auth import service as auth_service
-from homelab_api.modules.auth.schemas import AuthContext
+from homelab_api.modules.auth.schemas import AuthContext, SessionOut
 from homelab_api.modules.users.models import Family, Role, User
-from homelab_api.modules.users.schemas import ChangePasswordIn, UserCreate, UserOut
+from homelab_api.modules.users.schemas import (
+    ChangePasswordIn,
+    ResetPasswordIn,
+    UserCreate,
+    UserOut,
+    UserUpdate,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def cannot_change_self_error() -> ConflictError:
+    """Return the 409 for an ADMIN changing their own role, status or password here."""
+    return ConflictError(
+        "You can't change your own role, deactivate yourself or reset your own password. "
+        "Ask another ADMIN, or use change-password for your own password.",
+        code="CANNOT_CHANGE_SELF",
+    )
+
+
+def last_admin_error() -> ConflictError:
+    """Return the 409 for a change that would leave the family without an active ADMIN."""
+    return ConflictError("The family must keep at least one active ADMIN.", code="LAST_ADMIN")
+
 
 # Someone holding a stolen session token must not be able to guess the password.
 PASSWORD_CHANGE_LIMIT = FailureLimit("password-user", limit=5, window_seconds=15 * 60)
@@ -167,6 +196,7 @@ async def create_user(
         display_name=data.display_name,
         password_hash=await security.hash_password(data.password),
         role=data.role,
+        must_change_password=data.must_change_password,
     )
     return await _insert_user(session, user, actor_id=caller.user_id, meta=meta, via="api")
 
@@ -199,7 +229,9 @@ async def change_password(
         raise BadRequestError("The current password is wrong.", code="WRONG_PASSWORD")
     await PASSWORD_CHANGE_LIMIT.reset(redis, subject)
 
+    was_required = user.must_change_password
     user.password_hash = await security.hash_password(data.new_password)
+    user.must_change_password = False
     audit.record(
         session,
         AuditEventType.PASSWORD_CHANGED,
@@ -207,9 +239,15 @@ async def change_password(
         actor_id=caller.user_id,
         subject_user_id=caller.user_id,
         meta=meta,
+        details={"was_required": True} if was_required else None,
     )
     # Commits the new hash, the audit row and the revocations together.
     await auth_service.revoke_other_sessions(session, redis, caller)
+    if was_required:
+        # Lift the block at once instead of when the cached session expires.
+        await auth_service.refresh_cached_session(
+            session, redis, caller, must_change_password=False
+        )
 
 
 async def create_family_with_admin(
@@ -248,7 +286,8 @@ async def set_password(
 ) -> User:
     """Reset a user's password, sign them out everywhere and lift any sign-in lock-out.
 
-    Used by the CLI only.
+    Used by the CLI only. Unlike an ADMIN's reset, it doesn't force a password change:
+    whoever runs it on the server is choosing the user's password with them.
 
     Args:
         session: Database session.
@@ -278,3 +317,297 @@ async def set_password(
     await auth_service.revoke_all_for_user(session, redis, user.id)
     await auth_service.clear_login_limits(redis, user.username)
     return user
+
+
+async def _lock_active_admins(session: AsyncSession, family_id: uuid.UUID) -> set[uuid.UUID]:
+    """Lock the family's active ADMIN rows until commit and return their IDs.
+
+    Two ADMINs demoting or deactivating each other at the same moment both wait here,
+    so the second one sees the first one's change and the family keeps an ADMIN.
+    """
+    rows = await session.scalars(
+        select(User.id)
+        .where(User.family_id == family_id, User.role == Role.ADMIN, User.is_active)
+        .order_by(User.id)
+        .with_for_update()
+    )
+    return set(rows.all())
+
+
+async def _ensure_admin_remains(
+    session: AsyncSession, family_id: uuid.UUID, losing: uuid.UUID
+) -> None:
+    if not (await _lock_active_admins(session, family_id)) - {losing}:
+        raise last_admin_error()
+
+
+async def _get_other_member(session: AsyncSession, caller: AuthContext, user_id: uuid.UUID) -> User:
+    """Return a member of the caller's family who isn't the caller (404 / 409)."""
+    user = await get_in_family(session, caller, user_id)
+    if user.id == caller.user_id:
+        raise cannot_change_self_error()
+    return user
+
+
+async def update_member(
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    user_id: uuid.UUID,
+    data: UserUpdate,
+    meta: RequestMeta,
+) -> User:
+    """Change a member's display name or role. The route checks ``users.write``.
+
+    A role change signs the member out everywhere, so no cached session keeps the old
+    role's permissions.
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the member's cached sessions.
+        caller: The authenticated ADMIN.
+        user_id: The member to change.
+        data: The fields to change (merge patch).
+        meta: Where the request came from, for the audit log.
+
+    Returns:
+        The updated member.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+        ConflictError: ``CANNOT_CHANGE_SELF`` for the caller's own role;
+            ``LAST_ADMIN`` when demoting the family's only active ADMIN.
+    """
+    user = await get_in_family(session, caller, user_id)
+    changes: dict[str, dict[str, str]] = {}
+    for field, value in data.model_dump(exclude_unset=True).items():
+        if getattr(user, field) != value:
+            changes[field] = {"from": str(getattr(user, field)), "to": str(value)}
+
+    role_changed = "role" in changes
+    if role_changed:
+        if user.id == caller.user_id:
+            raise cannot_change_self_error()
+        if user.role == Role.ADMIN and user.is_active:
+            await _ensure_admin_remains(session, caller.family_id, user.id)
+    if not changes:
+        return user
+
+    for field, value in data.model_dump(exclude_unset=True).items():
+        setattr(user, field, value)
+    audit.record(
+        session,
+        AuditEventType.MEMBER_UPDATED,
+        family_id=caller.family_id,
+        actor_id=caller.user_id,
+        subject_user_id=user.id,
+        meta=meta,
+        details=changes,
+    )
+    if role_changed:
+        await auth_service.revoke_all_for_user(session, redis, user.id)  # commits
+    else:
+        await session.commit()
+    return user
+
+
+async def deactivate_member(
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    user_id: uuid.UUID,
+    meta: RequestMeta,
+) -> User:
+    """Stop a member from signing in and sign them out everywhere. Idempotent.
+
+    Their data stays; ``reactivate_member`` undoes this. The route checks ``users.write``.
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the member's cached sessions.
+        caller: The authenticated ADMIN.
+        user_id: The member to deactivate.
+        meta: Where the request came from, for the audit log.
+
+    Returns:
+        The member, now inactive.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+        ConflictError: ``CANNOT_CHANGE_SELF`` for the caller; ``LAST_ADMIN`` for the
+            family's only active ADMIN.
+    """
+    user = await _get_other_member(session, caller, user_id)
+    if not user.is_active:
+        return user
+    if user.role == Role.ADMIN:
+        await _ensure_admin_remains(session, caller.family_id, user.id)
+    user.is_active = False
+    audit.record(
+        session,
+        AuditEventType.MEMBER_DEACTIVATED,
+        family_id=caller.family_id,
+        actor_id=caller.user_id,
+        subject_user_id=user.id,
+        meta=meta,
+    )
+    await auth_service.revoke_all_for_user(session, redis, user.id)  # commits
+    return user
+
+
+async def reactivate_member(
+    session: AsyncSession, caller: AuthContext, user_id: uuid.UUID, meta: RequestMeta
+) -> User:
+    """Let a deactivated member sign in again. Idempotent. The route checks ``users.write``.
+
+    Args:
+        session: Database session.
+        caller: The authenticated ADMIN.
+        user_id: The member to reactivate.
+        meta: Where the request came from, for the audit log.
+
+    Returns:
+        The member, now active.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+    """
+    user = await get_in_family(session, caller, user_id)
+    if user.is_active:
+        return user
+    user.is_active = True
+    audit.record(
+        session,
+        AuditEventType.MEMBER_REACTIVATED,
+        family_id=caller.family_id,
+        actor_id=caller.user_id,
+        subject_user_id=user.id,
+        meta=meta,
+    )
+    await session.commit()
+    return user
+
+
+async def reset_member_password(
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    user_id: uuid.UUID,
+    data: ResetPasswordIn,
+    meta: RequestMeta,
+) -> None:
+    """Set a temporary password for a member. The route checks ``users.write``.
+
+    The member is signed out everywhere, any sign-in lock-out is lifted, and they must
+    choose their own password at their next sign-in.
+
+    Args:
+        session: Database session.
+        redis: Redis client, for the session cache and lock-outs.
+        caller: The authenticated ADMIN.
+        user_id: The member whose password to reset.
+        data: The temporary password.
+        meta: Where the request came from, for the audit log.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+        ConflictError: ``CANNOT_CHANGE_SELF`` for the caller.
+    """
+    user = await _get_other_member(session, caller, user_id)
+    user.password_hash = await security.hash_password(data.new_password)
+    user.must_change_password = True
+    audit.record(
+        session,
+        AuditEventType.PASSWORD_RESET,
+        family_id=caller.family_id,
+        actor_id=caller.user_id,
+        subject_user_id=user.id,
+        meta=meta,
+        details={"via": "api"},
+    )
+    await auth_service.revoke_all_for_user(session, redis, user.id)  # commits
+    try:
+        await auth_service.clear_login_limits(redis, user.username)
+    except ServiceUnavailableError:
+        # The reset is already committed; a lock-out left in place expires on its own.
+        logger.warning("Redis unreachable; sign-in lock-outs not lifted after a reset")
+
+
+async def list_member_sessions(
+    session: AsyncSession, caller: AuthContext, user_id: uuid.UUID, params: PageParams
+) -> Page[SessionOut]:
+    """List a member's active sessions. The route checks ``sessions.manage``.
+
+    Args:
+        session: Database session.
+        caller: The authenticated ADMIN.
+        user_id: The member.
+        params: Pagination parameters.
+
+    Returns:
+        One page of the member's sessions, oldest first.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+    """
+    user = await get_in_family(session, caller, user_id)
+    return await auth_service.list_sessions(session, caller, params, user_id=user.id)
+
+
+async def revoke_member_session(
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+    meta: RequestMeta,
+) -> None:
+    """Sign a member out of one device. The route checks ``sessions.manage``.
+
+    Args:
+        session: Database session.
+        redis: Redis client.
+        caller: The authenticated ADMIN.
+        user_id: The member.
+        session_id: The session to end.
+        meta: Where the request came from, for the audit log.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02), or not an
+            active session of theirs.
+    """
+    user = await get_in_family(session, caller, user_id)
+    await auth_service.revoke_session_of(
+        session,
+        redis,
+        caller,
+        user_id=user.id,
+        family_id=user.family_id,
+        session_id=session_id,
+        meta=meta,
+    )
+
+
+async def revoke_member_sessions(
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    user_id: uuid.UUID,
+    meta: RequestMeta,
+) -> None:
+    """Sign a member out everywhere. Idempotent. The route checks ``sessions.manage``.
+
+    Args:
+        session: Database session.
+        redis: Redis client.
+        caller: The authenticated ADMIN.
+        user_id: The member.
+        meta: Where the request came from, for the audit log.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+    """
+    user = await get_in_family(session, caller, user_id)
+    await auth_service.revoke_all_of(
+        session, redis, caller, user_id=user.id, family_id=user.family_id, meta=meta
+    )

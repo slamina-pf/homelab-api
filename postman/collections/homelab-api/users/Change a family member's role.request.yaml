@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/{{managedId}}'
+method: PATCH
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "role": "ADULT" }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with the new role', () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().role).to.eql('ADULT');
+      });
+    language: text/javascript
+order: 9300
