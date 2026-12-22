@@ -123,3 +123,38 @@ class UserOut(BaseModel):
     family_id: uuid.UUID
     is_active: bool
     created_at: datetime
+
+
+class MeOut(UserOut):
+    """The signed-in user, plus what their role allows."""
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "0193b5c4-7e2a-7c3d-9f10-2b4c6d8e0a1f",
+                    "username": "sofia",
+                    "display_name": "Sofía",
+                    "role": "CHILD",
+                    "family_id": "0193b5c4-7e2a-7c3d-9f10-000000000001",
+                    "is_active": True,
+                    "created_at": "2026-12-10T15:04:05Z",
+                    "permissions": [
+                        "calendar.read",
+                        "calendar.write",
+                        "chores.complete",
+                        "chores.read",
+                        "shopping.read",
+                        "shopping.write",
+                    ],
+                }
+            ]
+        },
+    )
+
+    permissions: list[str] = Field(
+        description="Every `<module>.<action>` permission the caller's role grants, sorted. "
+        "Clients use it to hide what the role can't do; the API still checks each request.",
+        examples=[["calendar.read", "shopping.read"]],
+    )
