@@ -1,7 +1,7 @@
 """Request and response bodies for users (BODY-03, BODY-04)."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import (
@@ -50,6 +50,37 @@ Password = Annotated[
         examples=["correct horse battery"],
     ),
     AfterValidator(_not_blank),
+]
+
+
+def _upper(value: object) -> object:
+    return value.upper() if isinstance(value, str) else value
+
+
+CalendarColor = Annotated[
+    str,
+    BeforeValidator(_upper),
+    StringConstraints(pattern=r"^#[0-9A-F]{6}$"),
+    Field(
+        description="Colour of the member's events, `#RRGGBB` (lowercase is uppercased).",
+        examples=["#4F7CAC"],
+    ),
+]
+
+
+def _past_birth_date(value: date | None) -> date | None:
+    if value is not None and not date(1900, 1, 1) <= value <= date.today():
+        raise ValueError("Birth date must be between 1900-01-01 and today")
+    return value
+
+
+BirthDate = Annotated[
+    date | None,
+    AfterValidator(_past_birth_date),
+    Field(
+        description="For birthdays on the calendar and home page. `null` clears it.",
+        examples=["2015-04-23"],
+    ),
 ]
 
 
@@ -117,6 +148,38 @@ class UserUpdate(BaseModel):
         "sign-in gets the new permissions.",
         examples=["ADULT"],
     )
+    calendar_color: CalendarColor = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=_hide_default,
+    )
+    birth_date: BirthDate = None
+
+
+class ProfileUpdate(BaseModel):
+    """Fields members change on their own profile (JSON Merge Patch, HTTP-03).
+
+    Send only the fields to change. `birth_date: null` clears it; the others can't be
+    cleared, so `null` is rejected (422).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {"display_name": "Sofi", "calendar_color": "#C2185B", "birth_date": "2015-04-23"}
+            ]
+        },
+    )
+
+    display_name: DisplayName = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=_hide_default,
+    )
+    calendar_color: CalendarColor = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=_hide_default,
+    )
+    birth_date: BirthDate = None
 
 
 class ResetPasswordIn(BaseModel):
@@ -163,6 +226,9 @@ class UserOut(BaseModel):
                     "family_id": "0193b5c4-7e2a-7c3d-9f10-000000000001",
                     "is_active": True,
                     "must_change_password": False,
+                    "calendar_color": "#C2185B",
+                    "birth_date": "2015-04-23",
+                    "avatar_file_id": "0193b5c4-7e2a-7c3d-9f10-00000000a001",
                     "created_at": "2026-12-10T15:04:05Z",
                 }
             ]
@@ -177,6 +243,13 @@ class UserOut(BaseModel):
     is_active: bool
     must_change_password: bool = Field(
         description="True after an ADMIN reset the password, until the member sets their own."
+    )
+    calendar_color: str = Field(description="Colour of the member's events, `#RRGGBB`.")
+    birth_date: date | None = Field(default=None, description="Birthday, if set.")
+    avatar_file_id: uuid.UUID | None = Field(
+        default=None,
+        description="Profile picture: download it from `GET /files/{avatar_file_id}/content` "
+        "(512 px WebP). Null when there is none.",
     )
     created_at: datetime
 
@@ -196,6 +269,9 @@ class MeOut(UserOut):
                     "family_id": "0193b5c4-7e2a-7c3d-9f10-000000000001",
                     "is_active": True,
                     "must_change_password": False,
+                    "calendar_color": "#C2185B",
+                    "birth_date": "2015-04-23",
+                    "avatar_file_id": None,
                     "created_at": "2026-12-10T15:04:05Z",
                     "permissions": [
                         "calendar.read",

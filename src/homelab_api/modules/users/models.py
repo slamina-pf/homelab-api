@@ -2,8 +2,9 @@
 
 import enum
 import uuid
+from datetime import date
 
-from sqlalchemy import Boolean, Enum, ForeignKey, String, false, true
+from sqlalchemy import Boolean, Date, Enum, ForeignKey, String, false, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from homelab_api.core.db import Base
@@ -17,6 +18,22 @@ class Role(enum.StrEnum):
     ADULT = "ADULT"
     CHILD = "CHILD"
     GUEST = "GUEST"
+
+
+# Calendar colours given to new members in order, so a family's first ten all differ.
+# Mid-tone hues that read on both light and dark backgrounds.
+CALENDAR_PALETTE = (
+    "#4F7CAC",
+    "#C2185B",
+    "#2E7D32",
+    "#EF6C00",
+    "#6A1B9A",
+    "#00838F",
+    "#AD1457",
+    "#558B2F",
+    "#5D4037",
+    "#3949AB",
+)
 
 
 class Family(IdMixin, TimestampMixin, Base):
@@ -47,4 +64,11 @@ class User(IdMixin, TimestampMixin, Base):
     # Set when an ADMIN resets the password; cleared when the user picks their own.
     must_change_password: Mapped[bool] = mapped_column(
         Boolean, server_default=false(), default=False
+    )
+    # "#RRGGBB", uppercase. Picked from CALENDAR_PALETTE when the member is created.
+    calendar_color: Mapped[str] = mapped_column(String(7))
+    birth_date: Mapped[date | None] = mapped_column(Date)
+    # files.owner_id points back at users; use_alter keeps the table order resolvable.
+    avatar_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("files.id", ondelete="SET NULL", use_alter=True), index=True
     )

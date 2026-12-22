@@ -1,0 +1,30 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/{{managedId}}/avatar'
+method: PUT
+headers:
+  Accept: application/json
+body:
+  type: formdata
+  content:
+    - key: file
+      type: file
+      src: postman/files/avatar.png
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with the new avatar_file_id', () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().avatar_file_id).to.be.a('string');
+      });
+      pm.sendRequest({
+        url: pm.environment.get('baseUrl') + '/api/v1/files/' + pm.response.json().avatar_file_id + '/content',
+        header: { Authorization: 'Bearer ' + pm.collectionVariables.get('accessToken') },
+      }, (err, res) => {
+        pm.test('the picture downloads as WebP', () => {
+          pm.expect(err).to.eql(null);
+          pm.expect(res.code).to.eql(200);
+          pm.expect(res.headers.get('Content-Type')).to.eql('image/webp');
+        });
+      });
+    language: text/javascript
+order: 9210

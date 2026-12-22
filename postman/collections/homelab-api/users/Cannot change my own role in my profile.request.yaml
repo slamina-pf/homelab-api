@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/me'
+method: PATCH
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "role": "GUEST", "calendar_color": "red" }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 422 naming both fields', () => {
+        pm.response.to.have.status(422);
+        pm.expect(pm.response.json().errors.map((e) => e.field)).to.have.members(['role', 'calendar_color']);
+      });
+    language: text/javascript
+order: 1300

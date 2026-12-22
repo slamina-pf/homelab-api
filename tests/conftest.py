@@ -145,6 +145,7 @@ async def make_user(db: AsyncSession) -> AsyncIterator[MakeUser]:
             username=f"t-{uuid.uuid4().hex[:12]}",
             display_name="Test user",
             password_hash=password_hash,
+            calendar_color="#4F7CAC",
             role=role,
             is_active=is_active,
         )

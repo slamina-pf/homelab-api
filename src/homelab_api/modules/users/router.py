@@ -1,11 +1,12 @@
-"""Family members: who am I, list, add and manage members, change my password."""
+"""Family members: my profile and password, list, add and manage members, avatars."""
 
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from homelab_api.core.config import get_settings
 from homelab_api.core.db import get_session
 from homelab_api.core.errors import (
     BadRequestError,
@@ -26,10 +27,13 @@ from homelab_api.modules.auth.deps import (
 )
 from homelab_api.modules.auth.permissions import permissions_for
 from homelab_api.modules.auth.schemas import AuthContext, SessionOut
+from homelab_api.modules.files.clients import ObjectStore, get_object_store
+from homelab_api.modules.files.service import STORE_ERRORS
 from homelab_api.modules.users import service
 from homelab_api.modules.users.schemas import (
     ChangePasswordIn,
     MeOut,
+    ProfileUpdate,
     ResetPasswordIn,
     UserCreate,
     UserOut,
@@ -40,10 +44,20 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 DbSession = Annotated[AsyncSession, Depends(get_session)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
+Store = Annotated[ObjectStore, Depends(get_object_store)]
+AvatarUpload = Annotated[
+    UploadFile, File(description="The picture: JPEG, PNG, WebP or GIF, as `multipart/form-data`.")
+]
 Admin = Annotated[AuthContext, Depends(require_permission("users.write"))]
 SessionManager = Annotated[AuthContext, Depends(require_permission("sessions.manage"))]
 
 USER_NOT_FOUND = NotFoundError("User not found.")
+
+
+async def _read_capped(file: UploadFile) -> bytes:
+    # One byte over the limit is enough for the service to refuse it (413) without
+    # loading the rest into memory.
+    return await file.read(get_settings().max_upload_bytes + 1)
 
 
 @router.get(
@@ -63,6 +77,72 @@ async def get_me(caller: CurrentUserPendingPasswordChange, session: DbSession) -
     user = await service.get_me(session, caller)
     profile = UserOut.model_validate(user).model_dump()
     return MeOut(**profile, permissions=permissions_for(user.role))
+
+
+@router.patch(
+    "/me",
+    summary="Change my profile",
+    status_code=status.HTTP_200_OK,
+    response_model=MeOut,
+    responses=problem_responses(*AUTH_ERRORS, USER_NOT_FOUND),
+)
+async def update_me(body: ProfileUpdate, caller: CurrentUser, session: DbSession) -> MeOut:
+    """Change my display name, calendar colour or birth date (JSON Merge Patch).
+
+    Any role. Send only what changes; `birth_date: null` clears it. Username and role
+    can't be changed here: an ADMIN changes roles with `PATCH /users/{user_id}`.
+    """
+    user = await service.update_profile(session, caller, body)
+    profile = UserOut.model_validate(user).model_dump()
+    return MeOut(**profile, permissions=permissions_for(user.role))
+
+
+@router.put(
+    "/me/avatar",
+    summary="Set my profile picture",
+    status_code=status.HTTP_200_OK,
+    response_model=UserOut,
+    responses=problem_responses(*AUTH_ERRORS, USER_NOT_FOUND, *STORE_ERRORS),
+)
+async def set_my_avatar(
+    file: AvatarUpload,
+    caller: CurrentUser,
+    meta: RequestInfo,
+    session: DbSession,
+    object_store: Store,
+) -> UserOut:
+    """Upload my profile picture, replacing the current one.
+
+    Any role. The picture is turned upright, shrunk to fit 512 px and saved as WebP
+    without its metadata (such as where a photo was taken). The whole family can see it.
+    Each upload gets a new `avatar_file_id`. Recorded in the audit log (`AVATAR_CHANGED`).
+    """
+    user = await service.set_avatar(
+        session,
+        object_store,
+        caller,
+        caller.user_id,
+        data=await _read_capped(file),
+        filename=file.filename,
+        meta=meta,
+    )
+    return UserOut.model_validate(user)
+
+
+@router.delete(
+    "/me/avatar",
+    summary="Remove my profile picture",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(*AUTH_ERRORS, USER_NOT_FOUND),
+)
+async def remove_my_avatar(
+    caller: CurrentUser, meta: RequestInfo, session: DbSession, object_store: Store
+) -> None:
+    """Delete my profile picture. Repeating it changes nothing.
+
+    Any role. Recorded in the audit log (`AVATAR_CHANGED`).
+    """
+    await service.remove_avatar(session, object_store, caller, caller.user_id, meta)
 
 
 @router.post(
@@ -171,15 +251,68 @@ async def update_user(
     session: DbSession,
     redis: RedisClient,
 ) -> UserOut:
-    """Change a member's display name or role (JSON Merge Patch: send only what changes).
+    """Change a member's name, role, calendar colour or birth date (JSON Merge Patch).
 
-    ADMIN only (`users.write`). Changing the role signs the member out on every device,
+    ADMIN only (`users.write`). Send only what changes; `birth_date: null` clears it.
+    Changing the role signs the member out on every device,
     so their next sign-in gets the new role's permissions. An ADMIN can't change their own
     role (`409 CANNOT_CHANGE_SELF`), and the family's last active ADMIN can't be demoted
     (`409 LAST_ADMIN`). Recorded in the audit log (`MEMBER_UPDATED`).
     """
     user = await service.update_member(session, redis, caller, user_id, body, meta)
     return UserOut.model_validate(user)
+
+
+@router.put(
+    "/{user_id}/avatar",
+    summary="Set a family member's profile picture",
+    status_code=status.HTTP_200_OK,
+    response_model=UserOut,
+    responses=problem_responses(*AUTH_ERRORS, forbidden_error(), USER_NOT_FOUND, *STORE_ERRORS),
+)
+async def set_user_avatar(
+    user_id: uuid.UUID,
+    file: AvatarUpload,
+    caller: Admin,
+    meta: RequestInfo,
+    session: DbSession,
+    object_store: Store,
+) -> UserOut:
+    """Upload a member's profile picture, e.g. for a small child.
+
+    ADMIN only (`users.write`); members set their own with `PUT /users/me/avatar`, which
+    describes how the picture is processed. Recorded in the audit log (`AVATAR_CHANGED`).
+    """
+    user = await service.set_avatar(
+        session,
+        object_store,
+        caller,
+        user_id,
+        data=await _read_capped(file),
+        filename=file.filename,
+        meta=meta,
+    )
+    return UserOut.model_validate(user)
+
+
+@router.delete(
+    "/{user_id}/avatar",
+    summary="Remove a family member's profile picture",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=problem_responses(*AUTH_ERRORS, forbidden_error(), USER_NOT_FOUND),
+)
+async def remove_user_avatar(
+    user_id: uuid.UUID,
+    caller: Admin,
+    meta: RequestInfo,
+    session: DbSession,
+    object_store: Store,
+) -> None:
+    """Delete a member's profile picture. Repeating it changes nothing.
+
+    ADMIN only (`users.write`). Recorded in the audit log (`AVATAR_CHANGED`).
+    """
+    await service.remove_avatar(session, object_store, caller, user_id, meta)
 
 
 @router.post(

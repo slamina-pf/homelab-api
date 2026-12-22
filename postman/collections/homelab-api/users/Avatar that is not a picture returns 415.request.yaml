@@ -1,0 +1,20 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/me/avatar'
+method: PUT
+headers:
+  Accept: application/json
+body:
+  type: formdata
+  content:
+    - key: file
+      type: file
+      src: pyproject.toml
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 415 UNSUPPORTED_FILE_TYPE', () => {
+        pm.response.to.have.status(415);
+        pm.expect(pm.response.json().code).to.eql('UNSUPPORTED_FILE_TYPE');
+      });
+    language: text/javascript
+order: 1500
