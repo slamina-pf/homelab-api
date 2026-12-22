@@ -1,0 +1,24 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/{{adminId}}:deactivate'
+method: POST
+headers:
+  Accept: application/json
+scripts:
+  - type: beforeRequest
+    code: |-
+      pm.sendRequest({
+        url: pm.environment.get('baseUrl') + '/api/v1/users/me',
+        header: { Authorization: 'Bearer ' + pm.collectionVariables.get('accessToken') },
+      }, (err, res) => {
+        if (err || res.code !== 200) throw new Error('Could not read the ADMIN profile');
+        pm.collectionVariables.set('adminId', res.json().id);
+      });
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test('responds 409 CANNOT_CHANGE_SELF', () => {
+        pm.response.to.have.status(409);
+        pm.expect(pm.response.json().code).to.eql('CANNOT_CHANGE_SELF');
+      });
+    language: text/javascript
+order: 9400

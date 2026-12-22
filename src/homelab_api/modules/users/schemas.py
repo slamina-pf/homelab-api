@@ -53,6 +53,12 @@ Password = Annotated[
 ]
 
 
+DisplayName = Annotated[
+    str,
+    Field(min_length=1, max_length=100, description="Name shown in the app.", examples=["Sofía"]),
+]
+
+
 class UserCreate(BaseModel):
     """A new family member. They join the creating ADMIN's family."""
 
@@ -65,17 +71,63 @@ class UserCreate(BaseModel):
                     "display_name": "Sofía",
                     "password": "correct horse battery",
                     "role": "CHILD",
+                    "must_change_password": True,
                 }
             ]
         },
     )
 
     username: Username
-    display_name: str = Field(
-        min_length=1, max_length=100, description="Name shown in the app.", examples=["Sofía"]
-    )
+    display_name: DisplayName
     password: Password
     role: Role = Field(description="What the member may do.", examples=["ADULT"])
+    must_change_password: bool = Field(
+        default=False,
+        description="Make the member choose their own password at first sign-in. Until "
+        "they do, their requests return `403 PASSWORD_CHANGE_REQUIRED`.",
+    )
+
+
+def _hide_default(schema: dict) -> None:
+    schema.pop("default", None)
+
+
+class UserUpdate(BaseModel):
+    """Fields an ADMIN may change on a member (JSON Merge Patch, HTTP-03).
+
+    Send only the fields to change. Neither can be cleared, so `null` is rejected (422).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"examples": [{"display_name": "Sofía P.", "role": "ADULT"}]},
+    )
+
+    # Typed without None: an explicit null fails validation, while an absent field keeps
+    # its (unvalidated) default and is dropped by model_dump(exclude_unset=True). The
+    # default is hidden from the schema so it doesn't advertise null.
+    display_name: DisplayName = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=_hide_default,
+    )
+    role: Role = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=_hide_default,
+        description="New role. Changing it signs the member out everywhere, so their next "
+        "sign-in gets the new permissions.",
+        examples=["ADULT"],
+    )
+
+
+class ResetPasswordIn(BaseModel):
+    """A temporary password an ADMIN sets for a member."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"examples": [{"new_password": "temporary password 1"}]},
+    )
+
+    new_password: Password
 
 
 class ChangePasswordIn(BaseModel):
@@ -110,6 +162,7 @@ class UserOut(BaseModel):
                     "role": "CHILD",
                     "family_id": "0193b5c4-7e2a-7c3d-9f10-000000000001",
                     "is_active": True,
+                    "must_change_password": False,
                     "created_at": "2026-12-10T15:04:05Z",
                 }
             ]
@@ -122,6 +175,9 @@ class UserOut(BaseModel):
     role: Role
     family_id: uuid.UUID
     is_active: bool
+    must_change_password: bool = Field(
+        description="True after an ADMIN reset the password, until the member sets their own."
+    )
     created_at: datetime
 
 
@@ -139,6 +195,7 @@ class MeOut(UserOut):
                     "role": "CHILD",
                     "family_id": "0193b5c4-7e2a-7c3d-9f10-000000000001",
                     "is_active": True,
+                    "must_change_password": False,
                     "created_at": "2026-12-10T15:04:05Z",
                     "permissions": [
                         "calendar.read",

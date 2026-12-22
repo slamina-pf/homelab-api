@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from homelab_api.core.config import get_settings
 from homelab_api.core.errors import (
+    ForbiddenError,
     NotFoundError,
     ServiceUnavailableError,
     TooManyRequestsError,
@@ -69,6 +70,13 @@ def missing_token_error() -> UnauthorizedError:
 def invalid_token_error() -> UnauthorizedError:
     """Return the 401 for an unknown or revoked token, or a deactivated user."""
     return UnauthorizedError("The access token is invalid or revoked.", code="INVALID_TOKEN")
+
+
+def password_change_required_error() -> ForbiddenError:
+    """Return the 403 for a user who must set a new password before anything else."""
+    return ForbiddenError(
+        "Set a new password before doing anything else.", code="PASSWORD_CHANGE_REQUIRED"
+    )
 
 
 def session_expired_error() -> UnauthorizedError:
@@ -186,10 +194,14 @@ async def login(
             role=user.role,
             session_created_at=user_session.created_at,
             expires_at=user_session.expires_at,
+            must_change_password=user.must_change_password,
         ),
     )
     return TokenOut(
-        access_token=token, expires_at=user_session.expires_at, session_id=user_session.id
+        access_token=token,
+        expires_at=user_session.expires_at,
+        session_id=user_session.id,
+        must_change_password=user.must_change_password,
     )
 
 
@@ -243,6 +255,7 @@ async def _load_from_db(
         role=user.role,
         session_created_at=user_session.created_at,
         expires_at=user_session.expires_at,
+        must_change_password=user.must_change_password,
     )
     return ctx, user_session.last_used_at
 
@@ -312,19 +325,25 @@ def _active(user_id: uuid.UUID, now: datetime) -> list:
 
 
 async def list_sessions(
-    session: AsyncSession, caller: AuthContext, params: PageParams
+    session: AsyncSession,
+    caller: AuthContext,
+    params: PageParams,
+    *,
+    user_id: uuid.UUID | None = None,
 ) -> Page[SessionOut]:
-    """List the caller's active sessions, oldest first.
+    """List a user's active sessions, oldest first.
 
     Args:
         session: Database session.
         caller: The authenticated caller.
         params: Pagination parameters.
+        user_id: Whose sessions; defaults to the caller. The users service checks that
+            another user is in the caller's family before passing their ID (SEC-02).
 
     Returns:
-        One page of sessions; the caller's own is flagged ``current``.
+        One page of sessions; the one making this request is flagged ``current``.
     """
-    stmt = select(UserSession).where(*_active(caller.user_id, _now()))
+    stmt = select(UserSession).where(*_active(user_id or caller.user_id, _now()))
     page = await paginate(session, stmt, UserSession.id, params)
     items = [
         SessionOut.model_validate(s).model_copy(update={"current": s.id == caller.session_id})
@@ -501,3 +520,113 @@ async def clear_login_limits(redis: Redis, username: str) -> None:
             await redis.delete(*keys)
     except (RedisError, OSError) as exc:
         raise ServiceUnavailableError("Redis is unreachable.") from exc
+
+
+async def revoke_session_of(
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    *,
+    user_id: uuid.UUID,
+    family_id: uuid.UUID,
+    session_id: uuid.UUID,
+    meta: RequestMeta,
+) -> None:
+    """Sign a member out of one device, as an ADMIN (``sessions.manage``).
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the cached session.
+        caller: The authenticated ADMIN.
+        user_id: The member, already checked to be in the caller's family (SEC-02).
+        family_id: The member's family, for the audit log.
+        session_id: The session to end.
+        meta: Where the request came from, for the audit log.
+
+    Raises:
+        NotFoundError: Not an active session of that member.
+    """
+
+    def audit_revoked(count: int) -> None:
+        if count:
+            audit.record(
+                session,
+                AuditEventType.SESSION_REVOKED,
+                family_id=family_id,
+                actor_id=caller.user_id,
+                subject_user_id=user_id,
+                meta=meta,
+                details={"session_id": str(session_id)},
+            )
+
+    revoked = await _revoke(
+        session,
+        redis,
+        UserSession.id == session_id,
+        UserSession.user_id == user_id,
+        UserSession.expires_at > _now(),
+        before_commit=audit_revoked,
+    )
+    if not revoked:
+        raise NotFoundError("Session not found.")
+
+
+async def revoke_all_of(
+    session: AsyncSession,
+    redis: Redis,
+    caller: AuthContext,
+    *,
+    user_id: uuid.UUID,
+    family_id: uuid.UUID,
+    meta: RequestMeta,
+) -> int:
+    """Sign a member out everywhere, as an ADMIN (``sessions.manage``). Idempotent.
+
+    Args:
+        session: Database session.
+        redis: Redis client, to drop the cached sessions.
+        caller: The authenticated ADMIN.
+        user_id: The member, already checked to be in the caller's family (SEC-02).
+        family_id: The member's family, for the audit log.
+        meta: Where the request came from, for the audit log.
+
+    Returns:
+        How many sessions were ended.
+    """
+
+    def audit_revoked(count: int) -> None:
+        if count:
+            audit.record(
+                session,
+                AuditEventType.ALL_SESSIONS_REVOKED,
+                family_id=family_id,
+                actor_id=caller.user_id,
+                subject_user_id=user_id,
+                meta=meta,
+                details={"count": count},
+            )
+
+    return await _revoke(
+        session, redis, UserSession.user_id == user_id, before_commit=audit_revoked
+    )
+
+
+async def refresh_cached_session(
+    session: AsyncSession, redis: Redis, caller: AuthContext, **changes: object
+) -> None:
+    """Rewrite the caller's cached session after their user row changed.
+
+    Used when the change must not wait for the cache entry to expire, e.g. clearing
+    ``must_change_password``. Does nothing if the session was revoked meanwhile.
+
+    Args:
+        session: Database session.
+        redis: Redis client.
+        caller: The caller whose current session to refresh.
+        **changes: ``AuthContext`` fields to change.
+    """
+    token_hash = await session.scalar(
+        select(UserSession.token_hash).where(UserSession.id == caller.session_id)
+    )
+    if token_hash is not None:
+        await cache.put(redis, token_hash, caller.model_copy(update=changes))

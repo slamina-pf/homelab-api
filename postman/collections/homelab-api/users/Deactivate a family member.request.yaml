@@ -1,0 +1,14 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/users/{{managedId}}:deactivate'
+method: POST
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with is_active false', () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().is_active).to.eql(false);
+      });
+    language: text/javascript
+order: 9900
