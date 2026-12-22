@@ -374,19 +374,15 @@ def _validation_example(
 ) -> tuple[dict[str, Any], str] | None:
     """Build a 422 example for a real input of the operation, and its ``instance``.
 
-    With a JSON body, every required field is reported missing (the API reports all
+    With a JSON or multipart body, every required field is reported missing (the API reports all
     problems at once, ERR-03). Without one, the first parameter that can fail gets an
     invalid value and the message pydantic really produces for it. Returns None if no
     input can fail validation, so the route has no 422 to document.
     """
     instance = re.sub(r"\{[^}]+\}", _EXAMPLE_ID, path)
-    body_ref = (
-        operation.get("requestBody", {})
-        .get("content", {})
-        .get("application/json", {})
-        .get("schema", {})
-        .get("$ref", "")
-    )
+    content = operation.get("requestBody", {}).get("content", {})
+    media = content.get("application/json") or content.get("multipart/form-data") or {}
+    body_ref = media.get("schema", {}).get("$ref", "")
     required = schemas.get(body_ref.rsplit("/", 1)[-1], {}).get("required", [])
     field_errors = [FieldError(field=name, message="Field required") for name in required]
     if not field_errors:

@@ -1,0 +1,24 @@
+$kind: http-request
+description: Sets then clears the birth date in one pass of the folder; the colour is sent lowercase to show it comes back uppercase.
+url: '{{baseUrl}}/api/v1/users/me'
+method: PATCH
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "calendar_color": "#4f7cac", "birth_date": "1990-05-17" }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with the changed fields', () => {
+        pm.response.to.have.status(200);
+        const body = pm.response.json();
+        pm.expect(body.calendar_color).to.eql('#4F7CAC');
+        pm.expect(body.birth_date).to.eql('1990-05-17');
+        pm.expect(body.username).to.eql(pm.environment.get('adminUsername'));
+        pm.expect(body.permissions).to.be.an('array').that.is.not.empty;
+      });
+    language: text/javascript
+order: 1100

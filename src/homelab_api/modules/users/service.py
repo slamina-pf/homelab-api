@@ -21,14 +21,19 @@ from homelab_api.core.pagination import Page, PageParams, paginate
 from homelab_api.core.ratelimit import FailureLimit
 from homelab_api.core.redis import Redis
 from homelab_api.core.request_meta import RequestMeta
+from homelab_api.core.visibility import Visibility
 from homelab_api.modules.audit import service as audit
 from homelab_api.modules.audit.models import AuditEventType
 from homelab_api.modules.auth import security
 from homelab_api.modules.auth import service as auth_service
 from homelab_api.modules.auth.schemas import AuthContext, SessionOut
-from homelab_api.modules.users.models import Family, Role, User
+from homelab_api.modules.files import service as files_service
+from homelab_api.modules.files.clients import ObjectStore
+from homelab_api.modules.files.models import FilePurpose
+from homelab_api.modules.users.models import CALENDAR_PALETTE, Family, Role, User
 from homelab_api.modules.users.schemas import (
     ChangePasswordIn,
+    ProfileUpdate,
     ResetPasswordIn,
     UserCreate,
     UserOut,
@@ -165,6 +170,21 @@ async def list_in_family(
     )
 
 
+async def _next_color(session: AsyncSession, family_id: uuid.UUID) -> str:
+    """Pick the first palette colour nobody in the family has; cycle when all are used."""
+    colors = list(
+        (
+            await session.scalars(select(User.calendar_color).where(User.family_id == family_id))
+        ).all()
+    )
+    free = [c for c in CALENDAR_PALETTE if c not in colors]
+    return free[0] if free else CALENDAR_PALETTE[len(colors) % len(CALENDAR_PALETTE)]
+
+
+def _audit_value(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
 async def _insert_user(
     session: AsyncSession,
     user: User,
@@ -216,6 +236,7 @@ async def create_user(
         password_hash=await security.hash_password(data.password),
         role=data.role,
         must_change_password=data.must_change_password,
+        calendar_color=await _next_color(session, caller.family_id),
     )
     return await _insert_user(session, user, actor_id=caller.user_id, meta=meta, via="api")
 
@@ -296,6 +317,7 @@ async def create_family_with_admin(
         display_name=display_name,
         password_hash=await security.hash_password(password),
         role=Role.ADMIN,
+        calendar_color=CALENDAR_PALETTE[0],
     )
     return await _insert_user(session, user, actor_id=None, meta=None, via="cli")
 
@@ -376,7 +398,7 @@ async def update_member(
     data: UserUpdate,
     meta: RequestMeta,
 ) -> User:
-    """Change a member's display name or role. The route checks ``users.write``.
+    """Change a member's details or role. The route checks ``users.write``.
 
     A role change signs the member out everywhere, so no cached session keeps the old
     role's permissions.
@@ -398,10 +420,10 @@ async def update_member(
             ``LAST_ADMIN`` when demoting the family's only active ADMIN.
     """
     user = await get_in_family(session, caller, user_id)
-    changes: dict[str, dict[str, str]] = {}
+    changes: dict[str, dict[str, str | None]] = {}
     for field, value in data.model_dump(exclude_unset=True).items():
         if getattr(user, field) != value:
-            changes[field] = {"from": str(getattr(user, field)), "to": str(value)}
+            changes[field] = {"from": _audit_value(getattr(user, field)), "to": _audit_value(value)}
 
     role_changed = "role" in changes
     if role_changed:
@@ -630,3 +652,124 @@ async def revoke_member_sessions(
     await auth_service.revoke_all_of(
         session, redis, caller, user_id=user.id, family_id=user.family_id, meta=meta
     )
+
+
+async def update_profile(session: AsyncSession, caller: AuthContext, data: ProfileUpdate) -> User:
+    """Change the caller's own display name, calendar colour or birth date.
+
+    Not an audit event: these details aren't security-relevant.
+
+    Args:
+        session: Database session.
+        caller: The authenticated caller.
+        data: The fields to change (merge patch).
+
+    Returns:
+        The updated user.
+    """
+    user = await get_me(session, caller)
+    for field, value in data.model_dump(exclude_unset=True).items():
+        setattr(user, field, value)
+    await session.commit()
+    return user
+
+
+async def set_avatar(
+    session: AsyncSession,
+    object_store: ObjectStore,
+    caller: AuthContext,
+    user_id: uuid.UUID,
+    *,
+    data: bytes,
+    filename: str | None,
+    meta: RequestMeta,
+) -> User:
+    """Store a new profile picture for a member and delete the old one.
+
+    The route decides who may do this: members for themselves, ADMINs for anyone in the
+    family. The picture is re-encoded to a 512 px WebP without metadata and is visible to
+    the whole family.
+
+    Args:
+        session: Database session.
+        object_store: The object store client.
+        caller: The authenticated caller.
+        user_id: Whose picture to set.
+        data: The uploaded image.
+        filename: The client's file name.
+        meta: Where the request came from, for the audit log.
+
+    Returns:
+        The member, with the new ``avatar_file_id``.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+        ContentTooLargeError: The image is too big.
+        UnsupportedMediaTypeError: Not a JPEG, PNG, WebP or GIF, or damaged.
+        ServiceUnavailableError: The object store is unreachable.
+    """
+    user = await get_in_family(session, caller, user_id)
+    new = await files_service.store(
+        session,
+        object_store,
+        caller,
+        data=data,
+        filename=filename,
+        purpose=FilePurpose.AVATAR,
+        visibility=Visibility.FAMILY,
+    )
+    return await _replace_avatar(session, object_store, caller, user, new.id, meta)
+
+
+async def remove_avatar(
+    session: AsyncSession,
+    object_store: ObjectStore,
+    caller: AuthContext,
+    user_id: uuid.UUID,
+    meta: RequestMeta,
+) -> None:
+    """Remove a member's profile picture. Idempotent.
+
+    Args:
+        session: Database session.
+        object_store: The object store client.
+        caller: The authenticated caller.
+        user_id: Whose picture to remove.
+        meta: Where the request came from, for the audit log.
+
+    Raises:
+        NotFoundError: No such member in the caller's family (SEC-02).
+    """
+    user = await get_in_family(session, caller, user_id)
+    if user.avatar_file_id is not None:
+        await _replace_avatar(session, object_store, caller, user, None, meta)
+
+
+async def _replace_avatar(
+    session: AsyncSession,
+    object_store: ObjectStore,
+    caller: AuthContext,
+    user: User,
+    new_file_id: uuid.UUID | None,
+    meta: RequestMeta,
+) -> User:
+    # Locked and re-read, so two uploads at once can't both replace the same old file and
+    # leave one of the new ones unreferenced.
+    await session.refresh(user, with_for_update=True)
+    old_file_id = user.avatar_file_id
+    user.avatar_file_id = new_file_id
+    audit.record(
+        session,
+        AuditEventType.AVATAR_CHANGED,
+        family_id=user.family_id,
+        actor_id=caller.user_id,
+        subject_user_id=user.id,
+        meta=meta,
+        details={"removed": True} if new_file_id is None else None,
+    )
+    await session.commit()
+    if old_file_id is not None:
+        old = await files_service.get_by_id(session, old_file_id)
+        if old is not None:
+            await files_service.delete(session, object_store, old)
+    return user
