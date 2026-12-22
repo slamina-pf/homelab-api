@@ -16,7 +16,7 @@ from homelab_api.core.db import get_session
 from homelab_api.core.errors import ApiError, ForbiddenError
 from homelab_api.core.redis import Redis, get_redis
 from homelab_api.modules.auth import service
-from homelab_api.modules.auth.permissions import has_permission
+from homelab_api.modules.auth.permissions import ALL_PERMISSIONS, has_permission
 from homelab_api.modules.auth.schemas import AuthContext
 
 _bearer = HTTPBearer(
@@ -76,7 +76,13 @@ def require_permission(permission: str) -> Callable[[AuthContext], Awaitable[Aut
 
     Returns:
         A dependency returning the caller's context, or raising ``ForbiddenError``.
+
+    Raises:
+        ValueError: ``permission`` isn't in the table, so a typo fails at import time
+            instead of silently forbidding every role.
     """
+    if permission not in ALL_PERMISSIONS:
+        raise ValueError(f"Unknown permission {permission!r}; add it to auth/permissions.py")
 
     async def check(caller: CurrentUser) -> AuthContext:
         if not has_permission(caller.role, permission):

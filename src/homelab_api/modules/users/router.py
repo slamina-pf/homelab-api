@@ -21,9 +21,10 @@ from homelab_api.modules.auth.deps import (
     forbidden_error,
     require_permission,
 )
+from homelab_api.modules.auth.permissions import permissions_for
 from homelab_api.modules.auth.schemas import AuthContext
 from homelab_api.modules.users import service
-from homelab_api.modules.users.schemas import ChangePasswordIn, UserCreate, UserOut
+from homelab_api.modules.users.schemas import ChangePasswordIn, MeOut, UserCreate, UserOut
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -35,12 +36,18 @@ RedisClient = Annotated[Redis, Depends(get_redis)]
     "/me",
     summary="Get my profile",
     status_code=status.HTTP_200_OK,
-    response_model=UserOut,
+    response_model=MeOut,
     responses=problem_responses(*AUTH_ERRORS, NotFoundError("User not found.")),
 )
-async def get_me(caller: CurrentUser, session: DbSession) -> UserOut:
-    """Return the signed-in user, including their role and family."""
-    return UserOut.model_validate(await service.get_me(session, caller))
+async def get_me(caller: CurrentUser, session: DbSession) -> MeOut:
+    """Return the signed-in user, including their role, family and permissions.
+
+    `permissions` lists what the caller's role allows, so the app can hide actions the
+    role can't use. It is a hint for the UI: every request is still checked.
+    """
+    user = await service.get_me(session, caller)
+    profile = UserOut.model_validate(user).model_dump()
+    return MeOut(**profile, permissions=permissions_for(user.role))
 
 
 @router.post(

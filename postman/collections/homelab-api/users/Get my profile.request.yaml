@@ -14,5 +14,10 @@ scripts:
         pm.expect(body.role).to.eql('ADMIN');
         pm.expect(body).to.not.have.property('password_hash');
       });
+      pm.test('lists the ADMIN permissions, sorted', () => {
+        const { permissions } = pm.response.json();
+        pm.expect(permissions).to.be.an('array').that.includes.members(['users.write', 'sessions.manage', 'audit.read', 'finances.write']);
+        pm.expect(permissions).to.eql([...permissions].sort());
+      });
     language: text/javascript
 order: 1000
