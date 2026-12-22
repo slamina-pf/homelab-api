@@ -45,6 +45,26 @@ def test_redis_refuses_to_start_without_a_password(tmp_path: Path) -> None:
     assert "REDIS_PASSWORD must be set" in result.stderr
 
 
-def test_compose_is_valid_with_a_password(tmp_path: Path) -> None:
-    result = _compose_config(tmp_path, {"REDIS_PASSWORD": "x" * 16})
+REQUIRED = {
+    "REDIS_PASSWORD": "x" * 16,
+    "GARAGE_RPC_SECRET": "a" * 64,
+    "GARAGE_ADMIN_TOKEN": "t" * 16,
+    "S3_ACCESS_KEY_ID": "GK" + "0" * 24,
+    "S3_SECRET_ACCESS_KEY": "s" * 64,
+}
+
+
+def test_compose_is_valid_with_every_secret(tmp_path: Path) -> None:
+    result = _compose_config(tmp_path, REQUIRED)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"],
+)
+def test_garage_refuses_to_start_without_its_secrets(tmp_path: Path, missing: str) -> None:
+    env = {k: v for k, v in REQUIRED.items() if k != missing}
+    result = _compose_config(tmp_path, env)
+    assert result.returncode != 0
+    assert f"{missing} must be set" in result.stderr

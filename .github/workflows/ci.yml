@@ -28,12 +28,30 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://homelab:homelab@localhost:5432/homelab
       REDIS_URL: redis://localhost:6379/0
+      # Throwaway object-store credentials; Garage creates this key on first start.
+      S3_ENDPOINT_URL: http://localhost:3900
+      S3_ACCESS_KEY_ID: GK0123456789abcdef01234567
+      S3_SECRET_ACCESS_KEY: c100000000000000000000000000000000000000000000000000000000000000
       # Throwaway account that only exists in the CI database.
       CI_ADMIN_USERNAME: ci-admin
       CI_ADMIN_PASSWORD: ci-admin-password
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
+      # Garage isn't a service container: it needs a command and the config file from
+      # the checkout. Same image and config as compose.yaml.
+      - name: Start Garage (object store)
+        run: |
+          docker run -d --name garage -p 3900:3900 \
+            -v "$PWD/garage/garage.toml:/etc/garage.toml:ro" \
+            -e GARAGE_RPC_SECRET="$(openssl rand -hex 32)" \
+            -e GARAGE_ADMIN_TOKEN="$(openssl rand -base64 32)" \
+            -e GARAGE_DEFAULT_ACCESS_KEY="$S3_ACCESS_KEY_ID" \
+            -e GARAGE_DEFAULT_SECRET_KEY="$S3_SECRET_ACCESS_KEY" \
+            -e GARAGE_DEFAULT_BUCKET=homelab-files \
+            dxflrs/garage:v2.6.0 /garage server --single-node --default-bucket
+          for i in $(seq 1 30); do docker exec garage /garage status >/dev/null 2>&1 && break; sleep 1; done
+          docker exec garage /garage bucket info homelab-files
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .

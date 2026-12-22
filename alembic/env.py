@@ -12,6 +12,7 @@ from homelab_api.core.db import Base
 # Import every module's models here so autogenerate can see them.
 from homelab_api.modules.audit import models as _audit  # noqa: F401
 from homelab_api.modules.auth import models as _auth  # noqa: F401
+from homelab_api.modules.files import models as _files  # noqa: F401
 from homelab_api.modules.sharing import models as _sharing  # noqa: F401
 from homelab_api.modules.users import models as _users  # noqa: F401
 

@@ -29,6 +29,18 @@ class Settings(BaseSettings):
     # entry can stay usable for at most this long (see modules/auth/cache.py).
     session_cache_seconds: int = Field(default=300, ge=1)
 
+    # File storage: an S3-compatible object store (Garage in compose.yaml). Required, so a
+    # missing value fails at startup (SEC-05).
+    s3_endpoint_url: str
+    s3_access_key_id: str
+    s3_secret_access_key: str
+    s3_region: str = "garage"
+    s3_bucket: str = "homelab-files"
+    s3_connect_timeout_seconds: float = Field(default=5, gt=0)
+    s3_read_timeout_seconds: float = Field(default=30, gt=0)
+    # Largest file any upload endpoint accepts, in bytes (25 MiB).
+    max_upload_bytes: int = Field(default=25 * 1024 * 1024, ge=1)
+
     # Security events older than this are deleted by `homelab-api prune-audit`.
     audit_retention_days: int = Field(default=365, ge=1)
 
