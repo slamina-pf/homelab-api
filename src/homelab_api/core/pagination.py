@@ -111,6 +111,8 @@ async def paginate(
     stmt: Select[Any],
     id_column: InstrumentedAttribute[uuid.UUID],
     params: PageParams,
+    *,
+    descending: bool = False,
 ) -> Page[Any]:
     """Run a select one page at a time, ordered by ``id_column``.
 
@@ -122,14 +124,17 @@ async def paginate(
         stmt: A ``select(Model)`` statement with filters applied.
         id_column: The model's UUIDv7 primary key column, e.g. ``Event.id``.
         params: Validated pagination parameters.
+        descending: Newest first instead of oldest first (e.g. logs).
 
     Returns:
         A page of ORM objects; convert them with the response schema.
     """
     if params.cursor:
-        stmt = stmt.where(id_column > decode_cursor(params.cursor))
+        after = decode_cursor(params.cursor)
+        stmt = stmt.where(id_column < after if descending else id_column > after)
+    order = id_column.desc() if descending else id_column
     # Fetch one extra row to know whether another page exists.
-    rows = list((await session.scalars(stmt.order_by(id_column).limit(params.limit + 1))).all())
+    rows = list((await session.scalars(stmt.order_by(order).limit(params.limit + 1))).all())
     has_more = len(rows) > params.limit
     items = rows[: params.limit]
     next_cursor = encode_cursor(items[-1].id) if has_more else None

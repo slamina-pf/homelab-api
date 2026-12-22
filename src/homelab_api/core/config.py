@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # entry can stay usable for at most this long (see modules/auth/cache.py).
     session_cache_seconds: int = Field(default=300, ge=1)
 
+    # Security events older than this are deleted by `homelab-api prune-audit`.
+    audit_retention_days: int = Field(default=365, ge=1)
+
     # Proxies (IPs or CIDRs, comma-separated) whose X-Forwarded-For is trusted, so rate
     # limits see real client IPs. "*" trusts everyone, which lets clients forge their IP.
     forwarded_allow_ips: str = "127.0.0.1"

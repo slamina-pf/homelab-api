@@ -1,0 +1,16 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/audit-events?type=LOGIN_SUCCEEDED&limit=5'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with only sign-ins', () => {
+        pm.response.to.have.status(200);
+        const items = pm.response.json().items;
+        pm.expect(items).to.not.be.empty;
+        items.forEach((e) => pm.expect(e.type).to.eql('LOGIN_SUCCEEDED'));
+      });
+    language: text/javascript
+order: 2000
