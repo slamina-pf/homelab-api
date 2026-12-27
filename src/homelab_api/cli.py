@@ -5,6 +5,7 @@ The API has no sign-up. Run these on the server (or as a Kubernetes Job) instead
     homelab-api create-admin --family "Familia Pérez" --username mama --display-name "Mamá"
     homelab-api set-password --username sofia
     homelab-api prune-audit        # delete security events past the retention period
+    homelab-api prune-events       # delete live-update events past theirs
 
 Passwords are prompted for, or read from stdin with ``--password-stdin``, never taken
 as arguments (they would end up in shell history and process lists).
@@ -22,6 +23,7 @@ from homelab_api.core.config import get_settings
 from homelab_api.core.db import SessionLocal, engine
 from homelab_api.core.errors import ApiError
 from homelab_api.modules.audit import service as audit_service
+from homelab_api.modules.events import service as events_service
 from homelab_api.modules.users import service
 from homelab_api.modules.users.schemas import Password, Username
 
@@ -78,6 +80,13 @@ async def _prune_audit(_args: argparse.Namespace, _password: str | None) -> str:
     return f"Deleted {deleted} security events older than {days} days."
 
 
+async def _prune_events(_args: argparse.Namespace, _password: str | None) -> str:
+    days = get_settings().event_retention_days
+    async with SessionLocal() as session:
+        deleted = await events_service.prune(session, older_than_days=days)
+    return f"Deleted {deleted} events older than {days} days."
+
+
 async def _run(args: argparse.Namespace, password: str | None) -> str:
     try:
         return await args.handler(args, password)
@@ -117,6 +126,11 @@ def main(argv: list[str] | None = None) -> None:
         "prune-audit", help="Delete security events older than AUDIT_RETENTION_DAYS (365)."
     )
     prune.set_defaults(handler=_prune_audit, needs_password=False)
+
+    prune_events = commands.add_parser(
+        "prune-events", help="Delete events older than EVENT_RETENTION_DAYS (30)."
+    )
+    prune_events.set_defaults(handler=_prune_events, needs_password=False)
 
     args = parser.parse_args(argv)
     password = _read_password(args.password_stdin) if args.needs_password else None

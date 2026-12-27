@@ -1,7 +1,8 @@
 """Application factory: builds the FastAPI app and wires shared behaviour."""
 
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from importlib.metadata import version
 
 from fastapi import FastAPI
@@ -14,13 +15,18 @@ from homelab_api.core.db import engine
 from homelab_api.core.errors import install_problem_openapi, register_error_handlers
 from homelab_api.core.logging import configure_logging
 from homelab_api.core.middleware import register_middleware
+from homelab_api.modules.events import service as events_service
 from homelab_api.modules.files import clients as files_clients
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Release database, Redis and object store connections on shutdown."""
+    """Run the event relay, and release every connection on shutdown."""
+    relay = asyncio.create_task(events_service.run_relay())
     yield
+    relay.cancel()
+    with suppress(asyncio.CancelledError):
+        await relay
     await engine.dispose()
     await redis.close()
     await files_clients.close()

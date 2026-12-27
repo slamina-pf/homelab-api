@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # Security events older than this are deleted by `homelab-api prune-audit`.
     audit_retention_days: int = Field(default=365, ge=1)
 
+    # Events (live updates) older than this are deleted by `homelab-api prune-events`.
+    event_retention_days: int = Field(default=30, ge=1)
+
     # Proxies (IPs or CIDRs, comma-separated) whose X-Forwarded-For is trusted, so rate
     # limits see real client IPs. "*" trusts everyone, which lets clients forge their IP.
     forwarded_allow_ips: str = "127.0.0.1"

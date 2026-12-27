@@ -142,6 +142,21 @@ Example:
 | CODE-06 | MUST | Configuration only through `core/config.py` `Settings`. | [12F] III |
 | CODE-07 | MUST | Style: PEP 8 via `ruff format` and `ruff check`; type hints on every function. | [PEP 8] |
 
+### Events and live updates
+
+One system for every module (`modules/events/service.py`): events are saved in PostgreSQL
+with the change, announced through Redis Pub/Sub and streamed to browsers by
+`GET /api/v1/events`.
+
+| ID | Level | Rule | Source |
+|---|---|---|---|
+| EVT-01 | MUST | A service that changes something other members can have on screen calls `emit(...)` in the same transaction and finishes with `commit_and_publish(session, redis)`, so the event exists exactly when its change does. Never publish to Redis directly. | Transactional outbox |
+| EVT-02 | MUST | Event types are `<resource>.<action>`, singular snake_case and past tense: `shopping_item.checked`, `chore.completed`. | Design choice |
+| EVT-03 | MUST | Every event names the `<module>.read` permission and the audience allowed to receive it. For `FamilyOwnedMixin` rows the audience is `sharing.service.audience_of(...)`; when access shrinks or the row is deleted, join it with the audience from before (`merge_audiences`). | [OWASP] API1 (SEC-02) |
+| EVT-04 | MUST | Clients are told *what* to load again, never the data. `payload` is only for background consumers, and never holds secrets. | SEC-02 |
+| EVT-05 | MUST | Consumers tolerate repeated events and don't rely on their order. | At-least-once delivery |
+| EVT-06 | MUST | An effect that must happen with the change is a direct service call (CODE-04), not an event. Events are for screens, and for work that may happen a moment later. | CODE-04 |
+
 ## 9. Docstrings and API documentation
 
 | ID | Level | Rule | Source |
@@ -211,6 +226,7 @@ Example:
 | DEV-03 | Zalando says "only use UUIDs if necessary" ([Z] 144). We always use UUIDs. | Sequential IDs leak counts and invite ID probing across families ([OWASP] API1); UUIDv7 keeps index order. |
 | DEV-04 | Request tracing uses `X-Request-ID`, not Zalando's `X-Flow-ID` ([Z] 233). | It's what reverse proxies (Caddy, Traefik) and most tools already use. |
 | DEV-05 | `/api/v1/health` answers 503 with its normal health body, not problem+json (ERR-01). | Monitors and Docker read which dependency failed from the same fields in both cases; it's a status report, not an error about the request. |
+| DEV-06 | `GET /api/v1/events` answers `text/event-stream`, not JSON (BODY-01), and isn't paginated. | It's an open stream of notices, not a resource. Server-Sent Events reconnect on their own and need no second protocol, unlike WebSockets. |
 
 ## 16. Sources
 

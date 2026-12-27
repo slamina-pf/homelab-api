@@ -65,6 +65,13 @@ Security events (sign-ins, password changes, member changes) are in
 docker compose exec api homelab-api prune-audit
 ```
 
+Live updates (`GET /api/v1/events`) save each event in PostgreSQL. Delete the ones older
+than `EVENT_RETENTION_DAYS` (30 by default) the same way:
+
+```sh
+docker compose exec api homelab-api prune-events
+```
+
 Sign in with `POST /api/v1/sessions` and send the returned token as
 `Authorization: Bearer <token>`. Sessions are stored in PostgreSQL and cached in Redis;
 they expire after 30 days without use and 90 days after sign-in.
@@ -80,7 +87,7 @@ uv sync                           # creates .venv with all dependencies
 docker compose up -d db redis garage   # PostgreSQL, Redis and the object store
 uv run alembic upgrade head
 uv run homelab-api create-admin --family "Dev" --username admin --display-name Admin
-uv run uvicorn homelab_api.main:app --reload
+uv run uvicorn homelab_api.main:app --reload --timeout-graceful-shutdown 1
 ```
 
 ## Checks

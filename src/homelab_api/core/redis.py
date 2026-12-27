@@ -9,11 +9,13 @@ losing Redis costs speed and rate limiting, never sessions. Timeouts are short
 from functools import lru_cache
 
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
 from homelab_api.core.config import get_settings
 
-__all__ = ["Redis", "RedisError", "get_redis", "key", "ping"]
+__all__ = ["Redis", "RedisError", "get_pubsub_redis", "get_redis", "key", "ping"]
 
 
 @lru_cache
@@ -25,6 +27,26 @@ def _client() -> Redis:
         socket_connect_timeout=1.0,
         health_check_interval=30,
     )
+
+
+@lru_cache
+def _pubsub_client() -> Redis:
+    # Apart from the shared client: a subscription waits for messages far longer than
+    # that client's 1 s timeout. No retries, because a silent reconnect would hide that
+    # messages were missed.
+    return Redis.from_url(
+        get_settings().redis_url,
+        decode_responses=True,
+        socket_timeout=None,
+        socket_connect_timeout=1.0,
+        socket_keepalive=True,
+        retry=Retry(NoBackoff(), 0),
+    )
+
+
+def get_pubsub_redis() -> Redis:
+    """Return the client for Pub/Sub subscriptions; use ``get_redis`` for the rest."""
+    return _pubsub_client()
 
 
 def get_redis() -> Redis:
@@ -66,7 +88,8 @@ async def ping(redis: Redis) -> bool:
 
 
 async def close() -> None:
-    """Close the shared client's connections (called on app shutdown)."""
-    if _client.cache_info().currsize:
-        await _client().aclose()
-        _client.cache_clear()
+    """Close the clients' connections (called on app shutdown)."""
+    for client in (_client, _pubsub_client):
+        if client.cache_info().currsize:
+            await client().aclose()
+            client.cache_clear()

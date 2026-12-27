@@ -112,6 +112,45 @@ async def shared_user_ids(session: AsyncSession, row: FamilyOwned) -> list[uuid.
     return list(result.all())
 
 
+async def audience_of(session: AsyncSession, row: FamilyOwned) -> list[uuid.UUID] | None:
+    """List who sees a row, by the same rule as ``visible_to``, to address its events.
+
+    Args:
+        session: Database session.
+        row: The loaded row. When its visibility or shares change, or it's deleted, also
+            take the audience from before and join them with ``merge_audiences``, so
+            members who lose access hear about it.
+
+    Returns:
+        The members' IDs, or None for ``FAMILY`` rows (every member except GUESTs).
+    """
+    if row.visibility == Visibility.FAMILY:
+        return None
+    if row.visibility == Visibility.PRIVATE:
+        return [row.owner_id]
+    return [row.owner_id, *await shared_user_ids(session, row)]
+
+
+def merge_audiences(
+    before: list[uuid.UUID] | None, after: list[uuid.UUID] | None
+) -> list[uuid.UUID] | None:
+    """Join two audiences from ``audience_of``.
+
+    A GUEST who had a row shared is not covered by a ``FAMILY`` audience, so they aren't
+    told when it stops being shared with them; their next load answers 404.
+
+    Args:
+        before: Who saw the row before a change.
+        after: Who sees it now.
+
+    Returns:
+        Everyone in either; None if either is the whole family.
+    """
+    if before is None or after is None:
+        return None
+    return list(dict.fromkeys([*before, *after]))
+
+
 async def set_shares(
     session: AsyncSession, caller: AuthContext, row: FamilyOwned, user_ids: list[uuid.UUID]
 ) -> None:
