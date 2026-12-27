@@ -1,0 +1,16 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists/{{shoppingListId}}/items'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with the item', () => {
+        pm.response.to.have.status(200);
+        const body = pm.response.json();
+        pm.expect(body.items).to.have.lengthOf(1);
+        pm.expect(body.next_cursor).to.eql(null);
+      });
+    language: text/javascript
+order: 5200

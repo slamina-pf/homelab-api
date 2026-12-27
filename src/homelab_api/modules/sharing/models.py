@@ -10,7 +10,10 @@ from homelab_api.core.models import IdMixin, TimestampMixin
 
 
 class Share(IdMixin, TimestampMixin, Base):
-    """One member's read access to one row of any family-owned table.
+    """One member's access to one row of any family-owned table.
+
+    It lets them read the row; some modules also let them change what's inside it
+    (``sharing.service.can_contribute``).
 
     ``resource_type`` is the shared table's name and ``resource_id`` its row. There is
     no foreign key to the row (it can be in any table), so modules call

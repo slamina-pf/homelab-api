@@ -53,7 +53,7 @@ script piped into `newgrp docker` (`sg` is not installed).
 - Visibility: owned rows use `FamilyOwnedMixin` (`core/visibility.py`: `family_id`,
   `owner_id`, `visibility` FAMILY/PRIVATE/SHARED). Filter reads with
   `sharing.service.visible_to(Model, caller)`, check writes with `can_modify(row, caller,
-  "<module>.write")`, manage shares with `set_shares` / `delete_shares` (SEC-02).
+  "<module>.write")` (or `can_contribute` for a row's contents, like a list's items), manage shares with `set_shares` / `delete_shares` (SEC-02).
 - Files: store uploads with `files.service.store(...)` (size cap, type sniffed from the
   bytes against the purpose's allowlist, avatars re-encoded), keep the returned `File.id`;
   delete with `files.service.delete(...)`. Never call the object store directly. Upload

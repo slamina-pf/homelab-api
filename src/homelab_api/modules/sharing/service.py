@@ -8,13 +8,16 @@ every module:
 - ``FAMILY`` rows: every member except GUESTs sees them; changing them also needs the
   module's write permission (e.g. ``shopping.write``).
 - ``PRIVATE`` rows: only the owner.
-- ``SHARED`` rows: the owner and the members in ``shares``; they may only read.
+- ``SHARED`` rows: the owner and the members in ``shares``, who may only read the row
+  itself. A module can let them change what's *inside* it (a shopping list's items) by
+  checking ``can_contribute`` instead.
 - Nothing is ever visible outside the caller's family.
 
 A row the caller can't see must answer 404, never 403 (SEC-02).
 """
 
 import uuid
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from sqlalchemy import ColumnElement, and_, delete, exists, or_, select
@@ -92,6 +95,47 @@ def can_modify(row: FamilyOwned, caller: AuthContext, write_permission: str) -> 
     if row.owner_id == caller.user_id:
         return True
     return row.visibility == Visibility.FAMILY and has_permission(caller.role, write_permission)
+
+
+def can_contribute(row: FamilyOwned, caller: AuthContext, write_permission: str) -> bool:
+    """Check whether the caller may change what's inside a row they can already see.
+
+    For rows people work on together, such as a shopping list's items: whoever sees the
+    row may add to it. Changing the row itself still needs ``can_modify``.
+
+    Args:
+        row: A row loaded with ``visible_to(...)``; this doesn't check visibility again.
+        caller: The authenticated caller.
+        write_permission: The module's write permission, e.g. ``"shopping.write"``.
+
+    Returns:
+        True if the caller's role has ``write_permission``.
+    """
+    return row.family_id == caller.family_id and has_permission(caller.role, write_permission)
+
+
+async def shared_user_ids_by_row(
+    session: AsyncSession, model: Any, row_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """Like ``shared_user_ids`` for many rows of one table, in a single query.
+
+    Args:
+        session: Database session.
+        model: The rows' model class.
+        row_ids: The rows.
+
+    Returns:
+        The members each row is shared with; rows without shares are absent.
+    """
+    result = await session.execute(
+        select(Share.resource_id, Share.user_id)
+        .where(Share.resource_type == model.__tablename__, Share.resource_id.in_(row_ids))
+        .order_by(Share.id)
+    )
+    by_row: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for row_id, user_id in result:
+        by_row.setdefault(row_id, []).append(user_id)
+    return by_row
 
 
 async def shared_user_ids(session: AsyncSession, row: FamilyOwned) -> list[uuid.UUID]:

@@ -1,0 +1,15 @@
+$kind: http-request
+description: The checked item was just removed with the others.
+url: '{{baseUrl}}/api/v1/shopping-lists/{{shoppingListId}}/items/{{shoppingItemId}}'
+method: DELETE
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 404 NOT_FOUND', () => {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.json().code).to.eql('NOT_FOUND');
+      });
+    language: text/javascript
+order: 6100

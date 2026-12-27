@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists'
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "name": "Nope", "visibility": "PRIVATE", "shared_with": ["{{$randomUUID}}"] }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 422 VALIDATION_FAILED', () => {
+        pm.response.to.have.status(422);
+        pm.expect(pm.response.json().code).to.eql('VALIDATION_FAILED');
+      });
+    language: text/javascript
+order: 1100
