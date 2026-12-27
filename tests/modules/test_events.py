@@ -309,6 +309,50 @@ async def test_stream_needs_a_session(client: AsyncClient) -> None:
     assert response.json()["code"] == "INVALID_TOKEN"
 
 
+async def test_stream_is_503_when_redis_accepts_but_never_answers(
+    client: AsyncClient, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def silent(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await asyncio.sleep(30)
+        finally:
+            writer.close()
+
+    headers = bearer(await login(client, await make_user()))
+    frozen = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = frozen.sockets[0].getsockname()[1]
+    hung = Redis(host="127.0.0.1", port=port, socket_timeout=None)
+    monkeypatch.setattr(events, "get_pubsub_redis", lambda: hung)
+    monkeypatch.setattr(events, "SUBSCRIBE_TIMEOUT_SECONDS", 0.2)
+    try:
+        async with asyncio.timeout(5):
+            response = await client.get("/api/v1/events", headers=headers)
+    finally:
+        frozen.close()
+        frozen.close_clients()
+
+    assert response.status_code == 503
+
+
+async def test_streams_per_member_are_limited(
+    server: AsyncClient, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(events, "MAX_STREAMS_PER_USER", 1)
+    account = await make_user()
+    headers = bearer(await login(server, account))
+    async with stream(server, account):
+        refused = await server.get("/api/v1/events", headers=headers)
+        assert refused.status_code == 429
+        assert refused.headers["retry-after"] == "60"
+
+    async def slot_is_free() -> bool:
+        return account.user.id not in events._open_streams
+
+    await eventually(slot_is_free)
+    async with stream(server, account):
+        pass
+
+
 async def test_stream_is_503_without_redis(
     client: AsyncClient, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -226,7 +226,7 @@ with the change, announced through Redis Pub/Sub and streamed to browsers by
 | DEV-03 | Zalando says "only use UUIDs if necessary" ([Z] 144). We always use UUIDs. | Sequential IDs leak counts and invite ID probing across families ([OWASP] API1); UUIDv7 keeps index order. |
 | DEV-04 | Request tracing uses `X-Request-ID`, not Zalando's `X-Flow-ID` ([Z] 233). | It's what reverse proxies (Caddy, Traefik) and most tools already use. |
 | DEV-05 | `/api/v1/health` answers 503 with its normal health body, not problem+json (ERR-01). | Monitors and Docker read which dependency failed from the same fields in both cases; it's a status report, not an error about the request. |
-| DEV-06 | `GET /api/v1/events` answers `text/event-stream`, not JSON (BODY-01), and isn't paginated. | It's an open stream of notices, not a resource. Server-Sent Events reconnect on their own and need no second protocol, unlike WebSockets. |
+| DEV-06 | `GET /api/v1/events` answers `text/event-stream`, not JSON (BODY-01), and isn't paginated. | It's an open stream of notices, not a resource. Server-Sent Events are plain HTTP and need no second protocol, unlike WebSockets. |
 
 ## 16. Sources
 

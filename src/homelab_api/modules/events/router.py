@@ -38,7 +38,9 @@ data: {"id":"0193b5c4-7e2a-7c3d-9f10-2b4c6d8e0a1f","type":"shopping_item.checked
             "description": "A Server-Sent Events stream that stays open.",
             "content": {"text/event-stream": {"schema": {"type": "string"}, "example": _EXAMPLE}},
         },
-        **problem_responses(*AUTH_ERRORS, service.events_unavailable_error()),
+        **problem_responses(
+            *AUTH_ERRORS, service.too_many_streams_error(), service.events_unavailable_error()
+        ),
     },
 )
 async def stream_events(caller: CurrentUser, session: DbSession) -> StreamingResponse:
@@ -53,7 +55,10 @@ async def stream_events(caller: CurrentUser, session: DbSession) -> StreamingRes
     - `: ping` comments every 20 seconds keep the connection open.
 
     The stream ends after 5 minutes, or if the server loses its Redis connection.
-    `EventSource` reconnects on its own, and the session is checked again.
+    Connect again then; the session is checked again. Browsers' `EventSource` does that
+    after a dropped connection, but gives up after an error response (`401`, `429`,
+    `503`), so create a new one after a wait. It can't send the `Authorization` header
+    either: put a proxy that adds it in between. At most 20 streams per member.
     """
     return StreamingResponse(
         await service.open_stream(session, caller),

@@ -19,6 +19,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,7 +32,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from homelab_api.core.db import SessionLocal
-from homelab_api.core.errors import ServiceUnavailableError
+from homelab_api.core.errors import ServiceUnavailableError, TooManyRequestsError
 from homelab_api.core.redis import Redis, RedisError, get_pubsub_redis, get_redis, key
 from homelab_api.modules.auth.permissions import ALL_PERMISSIONS, has_permission
 from homelab_api.modules.auth.schemas import AuthContext
@@ -45,17 +46,27 @@ HEARTBEAT_SECONDS = 20.0
 # Streams end after this long and the browser reconnects, which checks the session, role
 # and account again. It bounds how long a revoked session keeps receiving events.
 STREAM_MAX_SECONDS = 300.0
+# Per member and replica: plenty for every tab and device, but a client stuck in a
+# reconnect loop can't use up the connections everyone shares (SEC-06).
+MAX_STREAMS_PER_USER = 20
+SUBSCRIBE_TIMEOUT_SECONDS = 2.0
 RELAY_INTERVAL_SECONDS = 5.0
 RELAY_BATCH = 100
 # Younger events are still being published by the request that saved them.
 RELAY_MIN_AGE = timedelta(seconds=5)
 
 _PENDING = "homelab_pending_events"
+_open_streams: Counter[uuid.UUID] = Counter()
 
 
 def events_unavailable_error() -> ServiceUnavailableError:
     """Return the 503 for opening a stream while Redis is down."""
     return ServiceUnavailableError("Live updates are unavailable. Try again later.")
+
+
+def too_many_streams_error() -> TooManyRequestsError:
+    """Return the 429 for a member with too many streams open."""
+    return TooManyRequestsError(60, "Too many live-update connections open.")
 
 
 def _channel(family_id: uuid.UUID) -> str:
@@ -234,10 +245,13 @@ def may_receive(caller: AuthContext, message: EventMessage) -> bool:
 
 
 async def _subscribe(pubsub: PubSub, family_id: uuid.UUID) -> None:
-    await pubsub.subscribe(_channel(family_id))
-    # Redis confirms the subscription; from then on no event can be missed.
-    if await pubsub.get_message(timeout=1.0) is None:
-        raise events_unavailable_error()
+    # The client has no read timeout, so a Redis that accepts connections but doesn't
+    # answer would block here forever (SEC-07). TimeoutError is an OSError.
+    async with asyncio.timeout(SUBSCRIBE_TIMEOUT_SECONDS):
+        await pubsub.subscribe(_channel(family_id))
+        # Redis confirms the subscription; from then on no event can be missed.
+        while await pubsub.get_message(timeout=SUBSCRIBE_TIMEOUT_SECONDS) is None:
+            pass
 
 
 def _sse(event: str, data: str) -> str:
@@ -245,6 +259,9 @@ def _sse(event: str, data: str) -> str:
 
 
 async def _stream(caller: AuthContext) -> AsyncIterator[str]:
+    if _open_streams[caller.user_id] >= MAX_STREAMS_PER_USER:
+        raise too_many_streams_error()
+    _open_streams[caller.user_id] += 1
     pubsub = get_pubsub_redis().pubsub()
     try:
         try:
@@ -275,6 +292,9 @@ async def _stream(caller: AuthContext) -> AsyncIterator[str]:
             if may_receive(caller, message):
                 yield _sse("change", EventOut(**message.model_dump()).model_dump_json())
     finally:
+        _open_streams[caller.user_id] -= 1
+        if not _open_streams[caller.user_id]:
+            del _open_streams[caller.user_id]
         # Runs while the request is being cancelled when the browser leaves; without the
         # shield, closing would be cancelled too and leak the Redis connection.
         with anyio.CancelScope(shield=True):
@@ -294,6 +314,7 @@ async def open_stream(session: AsyncSession, caller: AuthContext) -> AsyncIterat
 
     Raises:
         ServiceUnavailableError: Redis is unreachable.
+        TooManyRequestsError: The member already has ``MAX_STREAMS_PER_USER`` open.
     """
     await session.close()
     stream = _stream(caller)

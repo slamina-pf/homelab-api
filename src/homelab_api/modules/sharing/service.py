@@ -122,7 +122,9 @@ async def audience_of(session: AsyncSession, row: FamilyOwned) -> list[uuid.UUID
             members who lose access hear about it.
 
     Returns:
-        The members' IDs, or None for ``FAMILY`` rows (every member except GUESTs).
+        The members' IDs, or None for ``FAMILY`` rows (every member except GUESTs). The
+        one difference with ``visible_to``: a GUEST who owns a ``FAMILY`` row (an ADULT
+        whose role was changed) sees it but gets no live updates for it.
     """
     if row.visibility == Visibility.FAMILY:
         return None

@@ -40,6 +40,8 @@ def _pubsub_client() -> Redis:
         socket_timeout=None,
         socket_connect_timeout=1.0,
         socket_keepalive=True,
+        # One connection per open stream; the default of 100 is too few for a replica.
+        max_connections=1000,
         retry=Retry(NoBackoff(), 0),
     )
 
