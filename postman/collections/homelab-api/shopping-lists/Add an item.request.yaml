@@ -1,0 +1,24 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists/{{shoppingListId}}/items'
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "name": "Leche", "quantity": "2 L", "category": "DAIRY" }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 201 with Location and an unchecked item', () => {
+        pm.response.to.have.status(201);
+        const body = pm.response.json();
+        const list = pm.collectionVariables.get('shoppingListId');
+        pm.expect(pm.response.headers.get('Location')).to.eql('/api/v1/shopping-lists/' + list + '/items/' + body.id);
+        pm.expect(body.category).to.eql('DAIRY');
+        pm.expect(body.checked).to.eql(false);
+        pm.collectionVariables.set('shoppingItemId', body.id);
+      });
+    language: text/javascript
+order: 5000

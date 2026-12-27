@@ -170,6 +170,22 @@ async def test_shares_only_go_to_active_family_members(
     assert len(await sharing.shared_user_ids(db, row)) == 2
 
 
+@pytest.mark.parametrize(
+    ("who", "visibility", "allowed"),
+    [
+        ("owner", Visibility.PRIVATE, True),
+        ("adult_shared", Visibility.SHARED, True),
+        ("child", Visibility.FAMILY, True),
+        ("guest_shared", Visibility.SHARED, False),
+        ("stranger", Visibility.FAMILY, False),
+    ],
+)
+async def test_can_contribute(world: dict, who: str, visibility: Visibility, allowed: bool) -> None:
+    row = world["notes"][visibility]
+    caller = ctx(world["people"][who])
+    assert sharing.can_contribute(row, caller, "shopping.write") is allowed
+
+
 async def test_audience_matches_who_sees_the_row(world: dict, db: AsyncSession) -> None:
     people, notes = world["people"], world["notes"]
     owner = people["owner"].user.id

@@ -41,6 +41,7 @@ script piped into `newgrp docker` (`sg` is not installed).
   `forbidden_error()` in `modules/auth/deps.py`, `PAGINATION_ERRORS`,
   `FailureLimit.documented_errors()`.
   The test client fails any test that gets an error the docs don't show.
+- Free text: add `NO_NUL` (`core/text.py`) to every stored free-text field; PostgreSQL rejects U+0000.
 - Pagination: `core/pagination.py`: `PageQuery` dependency, `paginate()`, `Page[T]`.
 - Models: `core/models.py`: `IdMixin` (UUIDv7), `TimestampMixin`.
 - Request ID and access log: `core/middleware.py`; every `homelab_api.*` log line carries
@@ -53,7 +54,7 @@ script piped into `newgrp docker` (`sg` is not installed).
 - Visibility: owned rows use `FamilyOwnedMixin` (`core/visibility.py`: `family_id`,
   `owner_id`, `visibility` FAMILY/PRIVATE/SHARED). Filter reads with
   `sharing.service.visible_to(Model, caller)`, check writes with `can_modify(row, caller,
-  "<module>.write")`, manage shares with `set_shares` / `delete_shares` (SEC-02).
+  "<module>.write")` (or `can_contribute` for a row's contents, like a list's items), manage shares with `set_shares` / `delete_shares` (SEC-02).
 - Files: store uploads with `files.service.store(...)` (size cap, type sniffed from the
   bytes against the purpose's allowlist, avatars re-encoded), keep the returned `File.id`;
   delete with `files.service.delete(...)`. Never call the object store directly. Upload

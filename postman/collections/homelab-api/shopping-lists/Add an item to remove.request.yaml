@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists/{{shoppingListId}}/items'
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "name": "Pan" }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 201', () => {
+        pm.response.to.have.status(201);
+        pm.collectionVariables.set('shoppingItemId', pm.response.json().id);
+      });
+    language: text/javascript
+order: 6200

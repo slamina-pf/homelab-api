@@ -1,0 +1,14 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists/{{shoppingListId}}'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with the list', () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('shoppingListId'));
+      });
+    language: text/javascript
+order: 3000

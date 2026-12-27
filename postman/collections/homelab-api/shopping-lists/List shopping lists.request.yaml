@@ -1,0 +1,17 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists?limit=200'
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with a page of lists', () => {
+        pm.response.to.have.status(200);
+        const body = pm.response.json();
+        pm.expect(body.items).to.be.an('array').that.is.not.empty;
+        pm.expect(body).to.have.property('next_cursor');
+        pm.expect(body.items[0]).to.include.keys('id', 'name', 'owner_id', 'visibility', 'shared_with', 'open_items', 'checked_items');
+      });
+    language: text/javascript
+order: 2000

@@ -1,0 +1,24 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists'
+method: POST
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "name": "Postman list" }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 201 with Location and an empty family list', () => {
+        pm.response.to.have.status(201);
+        const body = pm.response.json();
+        pm.expect(pm.response.headers.get('Location')).to.eql('/api/v1/shopping-lists/' + body.id);
+        pm.expect(body.visibility).to.eql('FAMILY');
+        pm.expect(body.shared_with).to.eql([]);
+        pm.expect(body.open_items).to.eql(0);
+        pm.collectionVariables.set('shoppingListId', body.id);
+      });
+    language: text/javascript
+order: 1000

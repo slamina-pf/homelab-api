@@ -13,6 +13,7 @@ from pydantic import (
     StringConstraints,
 )
 
+from homelab_api.core.text import NO_NUL
 from homelab_api.modules.users.models import Role
 
 USERNAME_PATTERN = r"^[a-z0-9._-]{3,32}$"
@@ -87,6 +88,7 @@ BirthDate = Annotated[
 DisplayName = Annotated[
     str,
     Field(min_length=1, max_length=100, description="Name shown in the app.", examples=["Sofía"]),
+    NO_NUL,
 ]
 
 

@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists/{{shoppingListId}}'
+method: PATCH
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "name": "Postman market" }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 200 with the new name', () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().name).to.eql('Postman market');
+      });
+    language: text/javascript
+order: 4000

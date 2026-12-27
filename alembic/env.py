@@ -15,6 +15,7 @@ from homelab_api.modules.auth import models as _auth  # noqa: F401
 from homelab_api.modules.events import models as _events  # noqa: F401
 from homelab_api.modules.files import models as _files  # noqa: F401
 from homelab_api.modules.sharing import models as _sharing  # noqa: F401
+from homelab_api.modules.shopping_lists import models as _shopping_lists  # noqa: F401
 from homelab_api.modules.users import models as _users  # noqa: F401
 
 config = context.config

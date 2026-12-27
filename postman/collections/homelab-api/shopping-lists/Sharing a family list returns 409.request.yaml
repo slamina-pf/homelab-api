@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{baseUrl}}/api/v1/shopping-lists/{{shoppingListId}}'
+method: PATCH
+headers:
+  Content-Type: application/json
+  Accept: application/json
+body:
+  type: json
+  content: |-
+    { "shared_with": ["{{$randomUUID}}"] }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('responds 409 LIST_NOT_SHARED', () => {
+        pm.response.to.have.status(409);
+        pm.expect(pm.response.json().code).to.eql('LIST_NOT_SHARED');
+      });
+    language: text/javascript
+order: 4100

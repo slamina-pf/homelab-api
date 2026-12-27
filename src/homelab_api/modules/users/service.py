@@ -370,7 +370,9 @@ async def _lock_active_admins(session: AsyncSession, family_id: uuid.UUID) -> se
         select(User.id)
         .where(User.family_id == family_id, User.role == Role.ADMIN, User.is_active)
         .order_by(User.id)
-        .with_for_update()
+        # FOR NO KEY UPDATE: admins still wait for each other, but rows that merely
+        # reference a user (shares, events) don't, which could deadlock.
+        .with_for_update(key_share=True)
     )
     return set(rows.all())
 
