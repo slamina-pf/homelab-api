@@ -170,6 +170,23 @@ async def test_shares_only_go_to_active_family_members(
     assert len(await sharing.shared_user_ids(db, row)) == 2
 
 
+async def test_audience_matches_who_sees_the_row(world: dict, db: AsyncSession) -> None:
+    people, notes = world["people"], world["notes"]
+    owner = people["owner"].user.id
+    shared = {people["guest_shared"].user.id, people["adult_shared"].user.id}
+
+    assert await sharing.audience_of(db, notes[Visibility.FAMILY]) is None
+    assert await sharing.audience_of(db, notes[Visibility.PRIVATE]) == [owner]
+    assert set(await sharing.audience_of(db, notes[Visibility.SHARED]) or []) == {owner, *shared}
+
+
+def test_merge_audiences_keeps_everyone_from_both() -> None:
+    a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    assert sharing.merge_audiences([a, b], [a, c]) == [a, b, c]
+    assert sharing.merge_audiences(None, [a]) is None
+    assert sharing.merge_audiences([a], None) is None
+
+
 async def test_delete_shares(world: dict, db: AsyncSession) -> None:
     row = world["notes"][Visibility.SHARED]
     await sharing.delete_shares(db, row)

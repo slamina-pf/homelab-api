@@ -64,6 +64,10 @@ script piped into `newgrp docker` (`sg` is not installed).
   password and member changes). Call it before the commit of the change it describes;
   it never commits. Routers pass `meta: RequestInfo` (`core/request_meta.py`: client IP
   and user agent) down to services. Never put secrets in `details`.
+- Events and live updates: `modules/events/service.py`. Next to a change call
+  `emit(session, caller, "<resource>.<action>", resource_type=..., resource_id=...,
+  permission="<module>.read", audience=await sharing.service.audience_of(session, row))`,
+  then `commit_and_publish(session, redis)` instead of `session.commit()` (EVT-01 to EVT-06).
 - Rate limits: `core/ratelimit.py` `FailureLimit` (Redis-backed, shared across replicas).
 - Accounts: no sign-up. `uv run homelab-api create-admin` / `set-password` (`cli.py`);
   after that, ADMINs add members with `POST /api/v1/users`.

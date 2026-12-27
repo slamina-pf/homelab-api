@@ -1,0 +1,3 @@
+$kind: collection
+description: Live updates as Server-Sent Events. The stream stays open, so only its errors are tested here; pytest covers what it delivers.
+order: 6500
