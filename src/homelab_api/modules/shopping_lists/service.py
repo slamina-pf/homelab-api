@@ -56,32 +56,50 @@ def list_not_shared_error() -> ConflictError:
     )
 
 
-async def _get_list(
-    session: AsyncSession, caller: AuthContext, list_id: uuid.UUID, *, lock: bool = False
-) -> ShoppingList:
-    stmt = select(ShoppingList).where(
-        ShoppingList.id == list_id, sharing.visible_to(ShoppingList, caller)
+async def _get_list(session: AsyncSession, caller: AuthContext, list_id: uuid.UUID) -> ShoppingList:
+    row = await session.scalar(
+        select(ShoppingList)
+        .where(ShoppingList.id == list_id, sharing.visible_to(ShoppingList, caller))
+        .execution_options(populate_existing=True)
     )
-    if lock:
-        stmt = stmt.with_for_update(of=ShoppingList)
-    row = await session.scalar(stmt)
     if row is None:
         raise list_not_found_error()
     return row
 
 
+async def _lock_list(
+    session: AsyncSession, caller: AuthContext, list_id: uuid.UUID, *, to_fill: bool = False
+) -> ShoppingList:
+    """Lock a list, then check the caller sees it.
+
+    Two statements on purpose: a single one that waits for the lock would decide with the
+    shares from before the wait, letting in a member who was removed meanwhile.
+
+    Args:
+        session: Database session.
+        caller: The authenticated caller.
+        list_id: The list.
+        to_fill: Only its items will change: a lock that lets others change items too and
+            only holds off changes to the list itself.
+
+    Returns:
+        The list as it is now.
+
+    Raises:
+        NotFoundError: No such list, or the caller can't see it.
+    """
+    await session.execute(
+        select(ShoppingList.id)
+        .where(ShoppingList.id == list_id, ShoppingList.family_id == caller.family_id)
+        .with_for_update(read=to_fill)
+    )
+    return await _get_list(session, caller, list_id)
+
+
 async def _get_list_to_fill(
     session: AsyncSession, caller: AuthContext, list_id: uuid.UUID
 ) -> ShoppingList:
-    """A list whose items the caller may change, which can't be deleted meanwhile."""
-    row = await session.scalar(
-        select(ShoppingList)
-        .where(ShoppingList.id == list_id, sharing.visible_to(ShoppingList, caller))
-        # Weak enough for several people to change items at once.
-        .with_for_update(of=ShoppingList, read=True, key_share=True)
-    )
-    if row is None:
-        raise list_not_found_error()
+    row = await _lock_list(session, caller, list_id, to_fill=True)
     if not sharing.can_contribute(row, caller, WRITE):
         raise forbidden_error()
     return row
@@ -251,7 +269,7 @@ async def update_list(
             ``SHARED``.
     """
     changes = data.model_dump(exclude_unset=True)
-    row = await _get_list(session, caller, list_id, lock=True)
+    row = await _lock_list(session, caller, list_id)
     if not changes:
         return (await _lists_out(session, [row]))[0]
     if not sharing.can_modify(row, caller, WRITE):
@@ -268,6 +286,8 @@ async def update_list(
         await sharing.delete_shares(session, row)
     elif "shared_with" in changes:
         await sharing.set_shares(session, caller, row, changes["shared_with"])
+    # Shares are in another table, so changing only them wouldn't touch the list's row.
+    row.updated_at = datetime.now(UTC)
     await session.flush()
 
     after = await sharing.audience_of(session, row)
@@ -292,7 +312,7 @@ async def delete_list(
         NotFoundError: No such list, or the caller can't see it.
         ForbiddenError: ``NOT_OWNER``.
     """
-    row = await _get_list(session, caller, list_id, lock=True)
+    row = await _lock_list(session, caller, list_id)
     if not sharing.can_modify(row, caller, WRITE):
         raise not_list_owner_error()
     _emit(session, caller, "shopping_list.deleted", row, await sharing.audience_of(session, row))

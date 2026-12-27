@@ -213,13 +213,16 @@ async def set_shares(
 
     Raises:
         ForbiddenError: ``NOT_OWNER`` if the caller doesn't own the row.
-        BadRequestError: ``INVALID_SHARE_TARGET`` if an ID isn't an active member of the
+        BadRequestError: ``INVALID_SHARE_TARGET`` if a new ID isn't an active member of the
             caller's family (other families look the same as unknown IDs, SEC-02).
     """
     if row.owner_id != caller.user_id or row.family_id != caller.family_id:
         raise not_owner_error()
     wanted = set(user_ids) - {row.owner_id}
-    if wanted and not await users_service.all_active_in_family(session, caller.family_id, wanted):
+    # Someone deactivated after the row was shared may stay in the list, so a client can
+    # send back the selection it was given plus one more member.
+    added = wanted - set(await shared_user_ids(session, row))
+    if added and not await users_service.all_active_in_family(session, caller.family_id, added):
         raise invalid_share_error()
     await delete_shares(session, row)
     session.add_all(

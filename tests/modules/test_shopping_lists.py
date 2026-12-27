@@ -1,5 +1,6 @@
 """Shopping lists: who sees and changes them, their items, and the events they emit."""
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 
@@ -8,10 +9,11 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from homelab_api.modules.events import service as events_service
 from homelab_api.modules.events.models import Event
 from homelab_api.modules.sharing.models import Share
 from homelab_api.modules.shopping_lists.models import ShoppingItem
-from homelab_api.modules.users.models import Role
+from homelab_api.modules.users.models import Role, User
 from tests.conftest import Account, MakeUser, bearer, login
 
 URL = "/api/v1/shopping-lists"
@@ -94,6 +96,7 @@ async def test_create_and_get_a_list(client: AsyncClient, people: dict[str, Memb
         {},
         {"name": "   "},
         {"name": "x" * 81},
+        {"name": "a\x00b"},
         {"name": "A", "visibility": "PUBLIC"},
         {"name": "A", "owner_id": str(uuid.uuid4())},
         {"name": "A", "shared_with": [str(uuid.uuid4())]},
@@ -208,6 +211,7 @@ async def test_sharing_and_unsharing(
 
     swapped = await client.patch(url, json={"shared_with": [adult.id]}, headers=owner.headers)
     assert swapped.json()["shared_with"] == [adult.id]
+    assert swapped.json()["updated_at"] > created["updated_at"]
     assert (await client.get(url, headers=child.headers)).status_code == 404
 
     private = await client.patch(url, json={"visibility": "PRIVATE"}, headers=owner.headers)
@@ -238,6 +242,72 @@ async def test_sharing_errors(client: AsyncClient, people: dict[str, Member]) ->
     ):
         assert (response.status_code, response.json()["code"]) == (400, "INVALID_SHARE_TARGET")
     assert (await client.get(url, headers=owner.headers)).json()["visibility"] == "FAMILY"
+
+
+async def test_shares_can_be_resent_after_a_member_is_deactivated(
+    client: AsyncClient, people: dict[str, Member], db: AsyncSession
+) -> None:
+    created = await shared_list(client, people)
+    child = await db.get(User, uuid.UUID(people["child"].id))
+    assert child is not None
+    child.is_active = False
+    await db.commit()
+
+    both = [people["child"].id, people["adult"].id]
+    response = await client.patch(
+        f"{URL}/{created['id']}", json={"shared_with": both}, headers=people["owner"].headers
+    )
+    assert response.status_code == 200
+    assert response.json()["shared_with"] == both
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ({"visibility": "SHARED", "shared_with": ["child"]}, {"shared_with": ["adult"]}, 404),
+        ({}, {"visibility": "SHARED", "shared_with": ["child"]}, 201),
+    ],
+    ids=["removed", "kept"],
+)
+async def test_adding_an_item_while_the_owner_changes_who_sees_the_list(
+    client: AsyncClient,
+    people: dict[str, Member],
+    monkeypatch: pytest.MonkeyPatch,
+    before: dict,
+    after: dict,
+    expected: int,
+) -> None:
+    def with_ids(body: dict) -> dict:
+        if "shared_with" not in body:
+            return body
+        return {**body, "shared_with": [people[name].id for name in body["shared_with"]]}
+
+    owner, child = people["owner"], people["child"]
+    url = f"{URL}/{(await new_list(client, owner, **with_ids(before)))['id']}"
+    real, about_to_commit, resume = (
+        events_service.commit_and_publish,
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+
+    async def paused(session, redis) -> None:
+        if not about_to_commit.is_set():  # only the owner's request, which comes first
+            about_to_commit.set()
+            await resume.wait()
+        await real(session, redis)
+
+    monkeypatch.setattr(events_service, "commit_and_publish", paused)
+    async with asyncio.timeout(10):
+        change = asyncio.create_task(client.patch(url, json=with_ids(after), headers=owner.headers))
+        await about_to_commit.wait()
+        add = asyncio.create_task(
+            client.post(f"{url}/items", json={"name": "Pan"}, headers=child.headers)
+        )
+        await asyncio.sleep(0.3)
+        assert not add.done()  # waiting for the owner's change
+        resume.set()
+        assert (await change).status_code == 200
+        assert (await add).status_code == expected
 
 
 async def test_guest_cannot_create_and_unknown_ids_are_404(
@@ -320,7 +390,14 @@ async def test_add_change_and_clear_item_fields(
 
 @pytest.mark.parametrize(
     "body",
-    [{"name": ""}, {"name": None}, {"checked": None}, {"category": "TOYS"}, {"quantity": "x" * 31}],
+    [
+        {"name": ""},
+        {"note": "a\x00b"},
+        {"name": None},
+        {"checked": None},
+        {"category": "TOYS"},
+        {"quantity": "x" * 31},
+    ],
 )
 async def test_invalid_item_is_422(
     client: AsyncClient, people: dict[str, Member], body: dict

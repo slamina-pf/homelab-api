@@ -41,6 +41,7 @@ script piped into `newgrp docker` (`sg` is not installed).
   `forbidden_error()` in `modules/auth/deps.py`, `PAGINATION_ERRORS`,
   `FailureLimit.documented_errors()`.
   The test client fails any test that gets an error the docs don't show.
+- Free text: add `NO_NUL` (`core/text.py`) to every stored free-text field; PostgreSQL rejects U+0000.
 - Pagination: `core/pagination.py`: `PageQuery` dependency, `paginate()`, `Page[T]`.
 - Models: `core/models.py`: `IdMixin` (UUIDv7), `TimestampMixin`.
 - Request ID and access log: `core/middleware.py`; every `homelab_api.*` log line carries

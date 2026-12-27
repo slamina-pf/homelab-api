@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from homelab_api.core.text import NO_NUL
 from homelab_api.core.visibility import Visibility
 from homelab_api.modules.shopping_lists.models import ItemCategory
 
@@ -24,11 +25,13 @@ _SOFIA = "0193b5c4-7e2a-7c3d-9f10-000000000003"
 ListName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=80),
+    NO_NUL,
     Field(description="Name of the list.", examples=["Súper"]),
 ]
 ItemName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=120),
+    NO_NUL,
     Field(description="What to buy.", examples=["Leche"]),
 ]
 
@@ -38,12 +41,12 @@ def _blank_is_none(value: str | None) -> str | None:
 
 
 Quantity = Annotated[
-    Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None,
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=30), NO_NUL] | None,
     AfterValidator(_blank_is_none),
     Field(description="How much, as free text. `null` clears it.", examples=["2 L"]),
 ]
 Note = Annotated[
-    Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None,
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=200), NO_NUL] | None,
     AfterValidator(_blank_is_none),
     Field(description="Anything else to know. `null` clears it.", examples=["La deslactosada"]),
 ]
